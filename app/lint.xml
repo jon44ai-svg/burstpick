@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- Adaptive icons must live in mipmap-anydpi-v26: AAPT fails resource
+         linking with "resource mipmap/ic_launcher not found" when the same
+         file is placed in mipmap-anydpi, even though minSdk 31 makes the
+         qualifier technically redundant. Verified by building both layouts
+         (2026-12-07), so this check cannot be satisfied as written. -->
+    <issue id="ObsoleteSdkInt" severity="ignore" />
+</lint>

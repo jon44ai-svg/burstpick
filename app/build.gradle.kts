@@ -52,6 +52,15 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+
+    // Fails the build on lint errors instead of only warning, and points at
+    // app/lint.xml where the documented exceptions live.
+    lint {
+        lintConfig = file("lint.xml")
+        warningsAsErrors = true
+        abortOnError = true
+        checkDependencies = true
+    }
 }
 
 dependencies {
