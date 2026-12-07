@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <!-- Nothing is backed up: burst frames live in cacheDir and are
+             deliberately not persisted to the cloud (plan.md §4.1). -->
+    </cloud-backup>
+    <device-transfer>
+        <!-- Settings import/export is explicit JSON (plan.md M6), so device
+             transfer does not need to carry app data. -->
+    </device-transfer>
+</data-extraction-rules>

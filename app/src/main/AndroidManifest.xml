@@ -1,29 +1,44 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Camera is optional at install time: plan.md M7 requires the app to
+         degrade gracefully on devices without a camera instead of being
+         filtered out of the store listing. -->
     <uses-feature
         android:name="android.hardware.camera.any"
         android:required="false" />
 
     <uses-permission android:name="android.permission.CAMERA" />
 
+    <!-- Saving kept frames to MediaStore (plan.md M5) only needs
+         READ_MEDIA_IMAGES on API 33+. Scoped storage makes
+         WRITE_EXTERNAL_STORAGE useless from API 30 onward, so it is capped
+         at 28 and declared only for the legacy path. -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <!-- Android 14+ partial photo access: users can grant access to selected
+         photos only. Declaring this lets the gallery (M2) still show what it
+         is allowed to see instead of the permission silently degrading. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
-    <uses-permission
-        android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
+        android:maxSdkVersion="28" />
 
     <application
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.BurstPick">
+
+        <!-- screenOrientation is deliberately unset: plan.md M1 must handle
+             rotation (CameraX rebinding), and Android 16 ignores fixed
+             orientations anyway. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:screenOrientation="portrait"
             android:theme="@style/Theme.BurstPick">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

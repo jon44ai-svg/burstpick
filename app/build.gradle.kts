@@ -1,27 +1,26 @@
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
 
 android {
     namespace = "com.burstpick.camera"
-    compileSdk = 36
+    compileSdk = 37
+    compileSdkMinor = 2
 
     defaultConfig {
         applicationId = "com.burstpick.camera"
         minSdk = 31
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        vectorDrawables { useSupportLibrary = true }
     }
 
     buildTypes {
         debug {
-            isMinifyEnabled = false
             applicationIdSuffix = ".debug"
         }
         release {
@@ -34,13 +33,11 @@ android {
         }
     }
 
+    // AGP 9 built-in Kotlin: kotlin.compilerOptions.jvmTarget defaults to this
+    // targetCompatibility, so no separate kotlin block is needed.
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlin {
-        jvmToolchain(17)
     }
 
     buildFeatures {
@@ -70,12 +67,12 @@ dependencies {
     debugImplementation(libs.compose.ui.tooling)
     debugImplementation(libs.compose.ui.test.manifest)
 
+    // Declared now, first used in M1 (camera) and M4 (analysis).
     implementation(libs.camerax.core)
     implementation(libs.camerax.camera2)
     implementation(libs.camerax.lifecycle)
     implementation(libs.camerax.view)
     implementation(libs.camerax.extensions)
-
     implementation(libs.mlkit.face.detection)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.androidx.datastore.preferences)

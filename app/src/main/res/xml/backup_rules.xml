@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- BurstPick keeps burst frames in cacheDir (plan.md §4.1), which is not
+         backed up. Settings are re-creatable, so nothing needs a backup rule;
+         the file exists to make that decision explicit instead of implicit. -->
+</full-backup-content>

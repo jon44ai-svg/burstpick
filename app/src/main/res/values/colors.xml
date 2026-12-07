@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches BrandPrimary in ui/theme/Theme.kt so the launcher icon and the
+         in-app theme stay visually consistent. -->
+    <color name="ic_launcher_background">#1B6EF3</color>
+</resources>
