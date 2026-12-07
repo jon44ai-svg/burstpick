@@ -23,9 +23,13 @@ description = "Run unit tests"
 run = "gradle :app:testDebugUnitTest"
 
 [tasks.lint]
-description = "Run detekt and ktlint (added in M1; no-op while no Kotlin sources are linted)"
+description = "Android lint, warnings treated as errors (config in app/lint.xml)"
 run = "gradle :app:lintDebug"
 
 [tasks.ci]
 description = "Full CI gate: lint, then test, then build"
 run = "mise run lint && mise run test && mise run build"
+
+[tasks.release]
+description = "Assemble the release APK (signed only when the keystore env vars are set)"
+run = "gradle :app:assembleRelease"

@@ -19,6 +19,22 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Declared before buildTypes so `findByName("release")` below resolves.
+    // Configured only when the keystore is supplied via environment variables
+    // (CI does this from repository secrets); otherwise the release build still
+    // assembles unsigned so a contributor can build without keys.
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("BURSTPICK_KEYSTORE_PATH")
+            if (keystorePath != null && file(keystorePath).exists()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("BURSTPICK_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("BURSTPICK_KEY_ALIAS")
+                keyPassword = System.getenv("BURSTPICK_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
@@ -30,6 +46,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 

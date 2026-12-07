@@ -4,47 +4,101 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
+# Cancel superseded runs on the same ref: this project's build is CPU-bound and
+# a stale APK build is never useful once a newer commit exists.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
+env:
+  # Pinned in one place so the SDK platform and the Gradle compileSdk cannot
+  # drift apart. Must match `compileSdkMinor` in app/build.gradle.kts.
+  ANDROID_API_LEVEL: "37"
+  ANDROID_BUILD_TOOLS: "36.0.0"
+
 jobs:
   build:
+    name: Build, lint and test
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
+      # Android SDK is NOT on the GitHub runner image for API 37, so it must be
+      # installed explicitly. Skipping this is the one mistake that makes an
+      # Android CI pipeline fail 100% of the time.
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platforms;android-${{ env.ANDROID_API_LEVEL }}.2 build-tools;${{ env.ANDROID_BUILD_TOOLS }} platform-tools"
+          log-accepted-android-sdk-licenses: true
+          accept-android-sdk-licenses: true
+
+      # mise.toml pins Java 25, Gradle 9.9.3 and Kotlin 2.5.0, matching the
+      # local toolchain that these builds were verified against.
       - name: Install mise toolchain
-        uses: jdx/mise-action@v2
+        uses: jdx/mise-action@v5
         with:
           cache: true
+          install: true
 
-      - name: Install tools
-        run: mise install
+      - name: Verify toolchain
+        run: |
+          set -euo pipefail
+          java -version
+          gradle --version
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
 
       - name: Cache Gradle
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts') }}
-          restore-keys: gradle-
+            ~/.gradle/configuration-cache
+          key: gradle-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts', 'gradle.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
 
+      # Split so a lint failure is distinguishable from a test failure in the
+      # checks UI, even though `mise run ci` chains all three.
       - name: Lint
         run: mise run lint
 
       - name: Unit tests
         run: mise run test
 
-      - name: Assemble debug
+      - name: Assemble debug APK
         run: mise run build
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v7
         with:
-          name: app-debug
+          name: unit-test-report
+          path: app/build/reports/tests/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lint-report
+          path: app/build/reports/lint-results-debug.*
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+          retention-days: 14

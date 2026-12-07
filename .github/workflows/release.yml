@@ -1,0 +1,106 @@
+name: Release
+
+# Signed release builds on version tags, per the plan's git discipline
+# ("Conventional Commits, PR per feature, signed releases").
+#
+# Nothing is signed unless the signing secrets are configured, so this workflow
+# is safe to land before those exist: it fails loudly rather than silently
+# shipping an unsigned "release".
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version name to stamp (e.g. 0.1.0)"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_API_LEVEL: "37"
+  ANDROID_BUILD_TOOLS: "36.0.0"
+
+jobs:
+  release:
+    name: Build signed release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platforms;android-${{ env.ANDROID_API_LEVEL }}.2 build-tools;${{ env.ANDROID_BUILD_TOOLS }} platform-tools"
+          log-accepted-android-sdk-licenses: true
+          accept-android-sdk-licenses: true
+
+      - name: Install mise toolchain
+        uses: jdx/mise-action@v5
+        with:
+          cache: true
+          install: true
+
+      - name: Point Gradle at the SDK
+        run: echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      - name: Cache Gradle
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-release-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts') }}
+          restore-keys: |
+            gradle-release-${{ runner.os }}-
+
+      - name: Require signing secrets
+        run: |
+          set -euo pipefail
+          missing=""
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing signing secrets:$missing"
+            echo "A signed release cannot be produced without them. Configure them in"
+            echo "Settings -> Secrets and variables -> Actions before tagging."
+            exit 1
+          fi
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
+      - name: Decode keystore
+        run: |
+          set -euo pipefail
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+
+      - name: Unit tests and lint
+        run: |
+          set -euo pipefail
+          mise run lint
+          mise run test
+
+      - name: Assemble release
+        run: mise exec -- gradle :app:assembleRelease
+        env:
+          BURSTPICK_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
+          BURSTPICK_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          BURSTPICK_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          BURSTPICK_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
+      - name: Upload release APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
