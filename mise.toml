@@ -1,0 +1,24 @@
+[tools]
+java = "temurin-21.0.5+11.0.LTS"
+gradle = "8.13"
+kotlin = "2.3.0"
+
+[env]
+JAVA_HOME = "{{config_root}}/.mise/java"
+GRADLE_OPTS = "-Dorg.gradle.jvmargs=-Xmx2048m"
+
+[tasks.build]
+description = "Assemble the debug APK"
+run = "gradle :app:assembleDebug"
+
+[tasks.test]
+description = "Run unit tests"
+run = "gradle :app:testDebugUnitTest"
+
+[tasks.lint]
+description = "Run detekt and ktlint"
+run = "gradle :app:detekt :app:ktlintCheck"
+
+[tasks.ci]
+description = "Full CI gate: lint, test, build"
+run = "mise run lint && mise run test && mise run build"
