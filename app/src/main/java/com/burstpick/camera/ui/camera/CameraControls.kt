@@ -12,9 +12,11 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -92,11 +94,18 @@ fun CameraControls(
             }
         }
 
-        // Fine zoom slider
+        // Fine zoom slider. Slides within the reported range only; on a camera
+        // with no zoom the range is degenerate and the slider is disabled.
+        val zoomState = remember(state.zoom, state.capabilities.minZoom, state.capabilities.maxZoom) {
+            SliderState(
+                value = state.zoom.coerceIn(state.capabilities.minZoom, state.capabilities.maxZoom),
+                steps = 0,
+                trackRange = state.capabilities.minZoom..state.capabilities.maxZoom,
+            )
+        }
         Slider(
-            value = state.zoom,
+            state = zoomState,
             onValueChange = onZoom,
-            valueRange = state.capabilities.minZoom..state.capabilities.maxZoom,
             enabled = state.capabilities.maxZoom > state.capabilities.minZoom,
         )
         Text(

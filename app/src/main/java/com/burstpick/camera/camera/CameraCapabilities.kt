@@ -85,8 +85,12 @@ object CameraCapabilities {
      * (M1 risk: "zoom range clamping off on ultrawide").
      */
     fun clampZoom(requested: Float, minZoom: Float, maxZoom: Float): Float {
-        val low = minOf(minZoom, maxZoom).takeIf { it > 0f } ?: 1f
-        val high = maxOf(minZoom, maxZoom).takeIf { it > 0f } ?: low
+        val low = minOf(minZoom, maxZoom).takeIf { it > 0f && it.isFinite() } ?: 1f
+        val high = maxOf(minZoom, maxZoom).takeIf { it > 0f && it.isFinite() } ?: low
+        // NaN and infinities come from uninitialised sensor state; coerceIn cannot
+        // normalise NaN (NaN compares false everywhere, so it passes through), so
+        // it is mapped to the identity zoom explicitly.
+        if (!requested.isFinite()) return 1f
         return requested.coerceIn(low, maxOf(low, high))
     }
 
