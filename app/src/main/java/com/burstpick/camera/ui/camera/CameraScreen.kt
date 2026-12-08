@@ -1,60 +1,306 @@
 package com.burstpick.camera.ui.camera
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.burstpick.camera.camera.BurstCameraController
+import com.burstpick.camera.camera.BurstSession
+import com.burstpick.camera.camera.CameraCapabilities
 import com.burstpick.camera.camera.CameraCapabilitiesState
-import com.burstpick.camera.camera.CameraModule
+import com.burstpick.camera.camera.FrameReader
+import com.burstpick.camera.data.BurstSettings
+import com.burstpick.camera.ui.components.ChromePill
+import com.burstpick.camera.ui.components.CircleIconButton
+import com.burstpick.camera.ui.components.FlashOffIcon
+import com.burstpick.camera.ui.components.FlipCameraIcon
+import com.burstpick.camera.ui.components.GridIcon
+import com.burstpick.camera.ui.components.ModeBar
+import com.burstpick.camera.ui.components.PillSegment
+import com.burstpick.camera.ui.components.RuleOfThirdsGrid
+import com.burstpick.camera.ui.components.SettingsGearIcon
+import com.burstpick.camera.ui.components.ShutterButton
+import com.burstpick.camera.ui.theme.BurstColors
+import kotlinx.coroutines.launch
 
 /**
- * M1 camera screen: preview placeholder plus the full control surface.
+ * Live camera screen, laid out to match the reference design.
  *
- * State lives in the composable for now. Hoisting it into a ViewModel is
- * required once the burst engine (M3) must observe it; doing that before there
- * is a second consumer would be premature.
+ * Edge to edge on purpose: the chrome floats over the viewfinder instead of
+ * taking vertical space from it, which is how the reference keeps the preview
+ * large on a phone. Order top→bottom mirrors it — icon row, preview with thirds
+ * grid, zoom pill, mode bar, ratio pill, shutter row.
  */
 @Composable
-fun CameraScreen(modifier: Modifier = Modifier) {
+fun CameraScreen(
+    settings: BurstSettings,
+    onBurstComplete: (BurstSession.Outcome) -> Unit,
+    modifier: Modifier = Modifier,
+    onOpenSettings: () -> Unit = {},
+    onOpenGallery: () -> Unit = {},
+) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     var state by remember { mutableStateOf(CameraUiState()) }
+    var controller by remember { mutableStateOf<BurstCameraController?>(null) }
+    var gridOn by remember { mutableStateOf(true) }
+    var captureProgress by remember { mutableStateOf<Float?>(null) }
+    var capturing by remember { mutableStateOf(false) }
 
-    // CameraModule is constructed but not yet bound to a live PreviewView: doing
-    // so needs a device to verify against, and this host cannot run an emulator.
-    remember(context) { CameraModule(context) }
+    val cameraMissing = state.capabilities === CameraCapabilitiesState.Unsupported
 
-    Column(modifier = modifier.fillMaxSize()) {
-        CameraPreviewPlaceholder(modifier = Modifier.weight(1f).fillMaxWidth())
-        CameraControls(
-            state = state,
-            onZoom = { state = CameraUiReducer.withZoom(state, it) },
-            onRatio = { state = CameraUiReducer.withRatio(state, it) },
-            onResolution = { state = CameraUiReducer.withResolution(state, it) },
-            onSwitchLens = {
-                val next = when (state.capabilities.lensFacing) {
-                    CameraCapabilitiesState.LensFacing.BACK -> CameraCapabilitiesState.LensFacing.FRONT
-                    CameraCapabilitiesState.LensFacing.FRONT -> CameraCapabilitiesState.LensFacing.BACK
-                }
-                state = CameraUiReducer.withCapabilities(state, state.capabilities.copy(lensFacing = next))
+    Box(modifier = modifier.fillMaxSize().background(BurstColors.Ink)) {
+        CameraViewfinder(
+            modifier = Modifier.fillMaxSize(),
+            lensFacing = state.capabilities.lensFacing,
+            ratio = state.ratio,
+            resolution = state.resolution,
+            onControllerReady = { controller = it },
+            onCapabilities = { caps ->
+                state = CameraUiReducer.withCapabilities(state, caps)
+                controller?.setZoom(state.zoom)
             },
-            onToggleHdr = { state = CameraUiReducer.withHdrToggled(state) },
         )
-        Text(
-            text = "Live preview binding is the remaining M1 step",
-            style = MaterialTheme.typography.labelSmall,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(16.dp),
-        )
+
+        if (gridOn) {
+            RuleOfThirdsGrid(Modifier.fillMaxSize())
+        }
+
+        if (cameraMissing) {
+            Text(
+                text = "Camera unavailable",
+                style = MaterialTheme.typography.bodyMedium,
+                color = BurstColors.TextSecondary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.align(Alignment.Center).padding(24.dp),
+            )
+        }
+
+        // --- Top row: flash, grid toggle on the left; settings on the right ---
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(top = 44.dp, start = 20.dp, end = 20.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                // Flash is reported unsupported by the driver, so it renders in
+                // the secondary colour instead of pretending to be a live toggle.
+                FlashOffIcon(
+                    modifier = Modifier.size(24.dp),
+                    color = if (state.capabilities.hdrSupported) {
+                        BurstColors.TextPrimary
+                    } else {
+                        BurstColors.TextSecondary
+                    },
+                )
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { gridOn = !gridOn },
+                ) {
+                    GridIcon(
+                        color = if (gridOn) BurstColors.Accent else BurstColors.TextPrimary,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onOpenSettings,
+                    ),
+            ) {
+                SettingsGearIcon(
+                    color = BurstColors.TextPrimary,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        // --- Bottom stack ---
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(bottom = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            ZoomPill(
+                state = state,
+                onZoom = {
+                    state = CameraUiReducer.withZoom(state, it)
+                    controller?.setZoom(state.zoom)
+                },
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            ModeBar(
+                modes = listOf("PHOTO", "BURST", "VIDEO"),
+                selected = "BURST",
+                onSelect = { /* only BURST exists; the rest are intentionally inert */ },
+                enabledModes = setOf("BURST"),
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            ChromePill {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    listOf(
+                        "1:1" to CameraCapabilities.Ratio.RATIO_1_1,
+                        "4:3" to CameraCapabilities.Ratio.RATIO_4_3,
+                        "16:9" to CameraCapabilities.Ratio.RATIO_16_9,
+                    ).forEach { (label, ratio) ->
+                        PillSegment(
+                            label = label,
+                            selected = state.ratio == ratio,
+                            onClick = { state = CameraUiReducer.withRatio(state, ratio) },
+                            enabled = ratio in state.capabilities.supportedRatios,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Gallery thumbnail placeholder until the last-shot preview lands.
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(BurstColors.SurfaceRaised)
+                        .clickable(onClick = onOpenGallery),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "•",
+                        color = BurstColors.TextSecondary,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+
+                ShutterButton(
+                    onClick = {
+                        val cam = controller
+                        if (cam == null || capturing) return@ShutterButton
+                        capturing = true
+                        captureProgress = 0f
+                        scope.launch {
+                            val session = BurstSession(
+                                cacheDir = context.cacheDir,
+                                settings = settings,
+                                frameReader = { file -> FrameReader.readGray(file) },
+                            )
+                            val outcome = session.run(
+                                frameCount = settings.frameCount,
+                                interFrameDelayMs = settings.interFrameDelayMs,
+                            ) { index, target ->
+                                captureProgress = index.toFloat() / settings.frameCount
+                                cam.captureFrame(target)?.let {
+                                    BurstSession.Frame(
+                                        gray = it.gray,
+                                        width = it.width,
+                                        height = it.height,
+                                    )
+                                }
+                            }
+                            captureProgress = null
+                            capturing = false
+                            if (outcome.isUsable) onBurstComplete(outcome)
+                        }
+                    },
+                    enabled = controller != null && !cameraMissing && !capturing,
+                    progress = if (capturing) captureProgress else null,
+                )
+
+                CircleIconButton(
+                    onClick = {
+                        val next = when (state.capabilities.lensFacing) {
+                            CameraCapabilitiesState.LensFacing.BACK ->
+                                CameraCapabilitiesState.LensFacing.FRONT
+                            CameraCapabilitiesState.LensFacing.FRONT ->
+                                CameraCapabilitiesState.LensFacing.BACK
+                        }
+                        state = CameraUiReducer.withCapabilities(
+                            state,
+                            state.capabilities.copy(lensFacing = next),
+                        )
+                    },
+                ) {
+                    FlipCameraIcon(
+                        color = BurstColors.TextPrimary,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+
+            if (capturing) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Capturing ${settings.frameCount} frames",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = BurstColors.Accent,
+                )
+            }
+        }
+    }
+}
+
+/** Zoom pill; hidden entirely on a fixed-focus camera with one zoom level. */
+@Composable
+private fun ZoomPill(state: CameraUiState, onZoom: (Float) -> Unit) {
+    val chips = state.zoomChips
+    if (chips.size <= 1) return
+
+    ChromePill {
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            chips.forEach { value ->
+                PillSegment(
+                    label = if (value == 1f) "1x" else "${value.toInt()}",
+                    selected = kotlin.math.abs(state.zoom - value) < 0.05f,
+                    onClick = { onZoom(value) },
+                )
+            }
+        }
     }
 }

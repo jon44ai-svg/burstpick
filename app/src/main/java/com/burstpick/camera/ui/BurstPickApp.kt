@@ -1,109 +1,218 @@
 package com.burstpick.camera.ui
 
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.burstpick.camera.camera.BurstSession
 import com.burstpick.camera.data.BurstSettings
 import com.burstpick.camera.data.BurstSettingsCodec
+import com.burstpick.camera.data.GalleryRepository
 import com.burstpick.camera.data.MediaOrdering
+import com.burstpick.camera.data.MediaStoreRepo
+import com.burstpick.camera.data.SavePlan
 import com.burstpick.camera.navigation.Destination
-import com.burstpick.camera.navigation.NavGraph
+import com.burstpick.camera.review.ReviewReducer
 import com.burstpick.camera.review.ReviewState
+import com.burstpick.camera.review.ScoredFrame
 import com.burstpick.camera.ui.camera.CameraScreen
 import com.burstpick.camera.ui.dev.SettingsScreen
 import com.burstpick.camera.ui.gallery.GalleryScreen
 import com.burstpick.camera.ui.review.ReviewScreen
+import com.burstpick.camera.ui.theme.BurstColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * Single-activity host (plan.md §4.2: `navigation/NavHost`).
+ * App host: camera → review → save → gallery.
  *
- * A plain state-based switch rather than navigation-compose: the graph has no
- * deep links and only one parameterised destination, so that dependency would be
- * more machinery than the plan needs. Swapping it in later is local to this file.
+ * The camera owns the whole window — no bottom navigation — because the reference
+ * design is a full-bleed viewfinder with its own chrome. Gallery and settings are
+ * reached from that chrome and carry a minimal back header. Review is a step
+ * inside the capture flow, not a tab.
  */
 @Composable
 fun BurstPickApp(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     var current by remember { mutableStateOf<Destination>(Destination.Camera) }
     var settings by remember { mutableStateOf(BurstSettings()) }
     var jsonText by remember { mutableStateOf("") }
     var importError by remember { mutableStateOf<String?>(null) }
-    val galleryItems = remember { emptyList<MediaOrdering.Item>() }
-    val review = remember { ReviewState.from(emptyList()) }
+
+    var galleryItems by remember { mutableStateOf<List<MediaOrdering.Item>>(emptyList()) }
+    var review by remember { mutableStateOf(ReviewState.from(emptyList())) }
+    var activeBatchId by remember { mutableStateOf("") }
+    var activeBatchDir by remember { mutableStateOf<java.io.File?>(null) }
+    var focusedReviewIndex by remember { mutableStateOf<Int?>(null) }
+
+    val galleryRepo = remember { GalleryRepository(context.contentResolver) }
+    val mediaStore = remember { MediaStoreRepo(context.contentResolver) }
+
+    suspend fun refreshGallery() {
+        galleryItems = withContext(Dispatchers.IO) { galleryRepo.queryPage(limit = 60, offset = 0) }
+    }
+
+    LaunchedEffect(current) {
+        if (current == Destination.Gallery) refreshGallery()
+    }
 
     Scaffold(
         modifier = modifier,
-        bottomBar = {
-            NavigationBar {
-                NavGraph.primary.forEach { destination ->
-                    val label = primaryLabel(destination)
-                    NavigationBarItem(
-                        selected = current == destination,
-                        onClick = { current = destination },
-                        icon = { Text(label.take(1)) },
-                        label = { Text(label) },
-                    )
-                }
-            }
-        },
+        containerColor = BurstColors.Ink,
     ) { innerPadding ->
         val content = Modifier.padding(innerPadding)
-        // `Review` is a data class, so its branch needs `is`.
-        when (val destination = current) {
-            Destination.Camera -> CameraScreen(modifier = content)
-
-            Destination.Gallery -> GalleryScreen(
-                items = galleryItems,
-                onOpen = { current = Destination.Review(it.id.toString()) },
-                modifier = content,
-            )
-
-            Destination.Settings -> SettingsScreen(
+        when (current) {
+            // Full-bleed: the screen draws its own chrome over the preview.
+            Destination.Camera -> CameraScreen(
                 settings = settings,
-                jsonText = jsonText,
-                importError = importError,
-                onSettingsChange = { settings = it },
-                onJsonTextChange = { jsonText = it },
-                onImport = { importError = null },
-                onExport = { jsonText = BurstSettingsCodec.encode(settings) },
+                onBurstComplete = { outcome: BurstSession.Outcome ->
+                    val analysis = outcome.analysis
+                    if (analysis != null) {
+                        // Paths are index-aligned with report.frames; ranking is
+                        // already applied, so nothing is re-sorted here.
+                        val frames = analysis.report.frames.mapIndexed { index, score ->
+                            ScoredFrame(score = score, path = analysis.rankedPaths[index])
+                        }
+                        review = ReviewState.from(frames)
+                        activeBatchId = outcome.batchId
+                        activeBatchDir = analysis.rankedPaths.firstOrNull()
+                            ?.let { java.io.File(it).parentFile }
+                        focusedReviewIndex = analysis.report.bestFrameIndex
+                        current = Destination.Review(outcome.batchId)
+                    }
+                },
+                onOpenSettings = { current = Destination.Settings },
+                onOpenGallery = { current = Destination.Gallery },
                 modifier = content,
             )
 
-            Destination.DevMode -> SettingsScreen(
-                settings = settings,
-                jsonText = jsonText,
-                importError = importError,
-                onSettingsChange = { settings = it },
-                onJsonTextChange = { jsonText = it },
-                onImport = { importError = null },
-                onExport = { jsonText = BurstSettingsCodec.encode(settings) },
-                modifier = content,
-            )
+            Destination.Gallery -> Column {
+                SimpleTopBar(title = "Gallery", onBack = { current = Destination.Camera })
+                GalleryScreen(
+                    items = galleryItems,
+                    onOpen = { /* full-screen viewer is the next increment */ },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Destination.Settings, Destination.DevMode -> Column {
+                SimpleTopBar(title = "Settings", onBack = { current = Destination.Camera })
+                SettingsScreen(
+                    settings = settings,
+                    jsonText = jsonText,
+                    importError = importError,
+                    onSettingsChange = { settings = it },
+                    onJsonTextChange = { jsonText = it },
+                    onImport = {
+                        // A real decode: a bad blob surfaces its error and leaves
+                        // the current settings untouched.
+                        val result = BurstSettingsCodec.decode(jsonText)
+                        if (result.settings != null) {
+                            settings = result.settings
+                            importError = null
+                        } else {
+                            importError = result.error
+                        }
+                    },
+                    onExport = { jsonText = BurstSettingsCodec.encode(settings) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
 
             is Destination.Review -> ReviewScreen(
                 state = review,
-                onToggle = {},
-                onSelectAll = {},
-                onClearSelection = {},
-                onSave = { current = Destination.Camera },
-                onDiscard = { current = Destination.Camera },
+                focusedIndex = focusedReviewIndex,
+                onToggle = { index ->
+                    // Tapping a thumbnail focuses it as well as toggling it,
+                    // matching the reference where the strip drives the big view.
+                    focusedReviewIndex = index
+                    review = ReviewReducer.toggle(review, index)
+                },
+                onSelectAll = { review = ReviewReducer.selectAll(review) },
+                onClearSelection = { review = ReviewReducer.clearSelection(review) },
+                onSave = {
+                    val kept = review.framesToSave
+                    val plan = SavePlan.forKeptFrames(
+                        kept = kept.map { it.score.frameIndex to it.path },
+                        batchId = activeBatchId,
+                    )
+                    val targetDir = activeBatchDir
+                    scope.launch {
+                        val saved = withContext(Dispatchers.IO) { mediaStore.saveAll(plan.writes) }
+                        // Clear the cache only when every write succeeded; a
+                        // partial failure keeps the frames for a retry.
+                        if (SavePlan.canClearCache(plan.writes.size, saved)) {
+                            withContext(Dispatchers.IO) { targetDir?.deleteRecursively() }
+                            Toast.makeText(context, "Saved $saved", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(
+                                context,
+                                "Saved $saved of ${plan.writes.size} — frames kept",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                        review = ReviewState.from(emptyList())
+                        focusedReviewIndex = null
+                        activeBatchDir = null
+                        current = Destination.Gallery
+                    }
+                },
+                onDiscard = {
+                    val dir = activeBatchDir
+                    scope.launch {
+                        withContext(Dispatchers.IO) { dir?.deleteRecursively() }
+                        review = ReviewState.from(emptyList())
+                        focusedReviewIndex = null
+                        activeBatchDir = null
+                        current = Destination.Camera
+                    }
+                },
                 modifier = content,
             )
         }
     }
 }
 
-private fun primaryLabel(destination: Destination): String = when (destination) {
-    Destination.Camera -> "Camera"
-    Destination.Gallery -> "Gallery"
-    Destination.Settings -> "Settings"
-    Destination.DevMode -> "Dev"
-    is Destination.Review -> "Review"
+/** Minimal back header for secondary screens. */
+@Composable
+private fun SimpleTopBar(title: String, onBack: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(BurstColors.Ink)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(onClick = onBack) {
+            Text("Back", color = BurstColors.Accent)
+        }
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = BurstColors.TextPrimary,
+            modifier = Modifier.padding(end = 12.dp),
+        )
+    }
 }

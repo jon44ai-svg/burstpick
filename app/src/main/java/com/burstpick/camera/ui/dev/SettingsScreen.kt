@@ -1,5 +1,6 @@
 package com.burstpick.camera.ui.dev
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.burstpick.camera.data.BurstSettings
+import com.burstpick.camera.ui.theme.BurstColors
 
 /**
  * Settings screen (plan.md M6).
@@ -48,6 +50,7 @@ fun SettingsScreen(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .background(BurstColors.Ink)
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
