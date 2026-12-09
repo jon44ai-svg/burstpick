@@ -12,12 +12,21 @@ untagged. See `docs/INSTALLING.md` for which build to install.
 
 ### Added
 
+- **Working flash.** The icon was inert — no handler, no `FLASH_MODE`. It now
+  cycles off / auto / on / torch, with torch driven separately so it can stay on
+  between shots. Devices with no flash unit show it greyed and non-clickable.
+- **Tap-to-focus.** Tapping the preview focuses and meters at that point and
+  shows a ring that fades. There was no `AF_TRIGGER` at all before.
+- **Self-timer** (off / 3s / 10s) applied to both photo and burst capture, with a
+  numbered countdown overlay.
+- **Horizon level.** A guide line that tracks device roll and turns amber when
+  level; hidden on devices without an accelerometer.
 - **Pinch-to-zoom.** The camera had no gesture at all; zoom could only jump
   between chips.
 - **Zoom now changes lens, not just crop.** Crossing a ladder stop (0.5× / 1× /
-  2× / 5×) rebinds to the matching physical sensor via
-  `CameraSelector.setLensCategory`, so long zoom is optical instead of a
-  magnified wide shot. Devices with one sensor keep digital zoom.
+  2× / 5×) rebinds to the matching physical sensor via `setPhysicalCameraId`,
+  with lenses identified by focal length. Devices with one sensor keep digital
+  zoom.
 - **Continuous zoom slider** alongside the lens chips.
 - `docs/INSTALLING.md` explaining the debug/release install channels and why
   switching between them requires an uninstall.
