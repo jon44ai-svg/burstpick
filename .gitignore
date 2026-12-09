@@ -17,3 +17,6 @@ Thumbs.db
 captures/
 *.hprof
 out.txt
+
+# Local code-intelligence index (codegraph), regenerated per machine.
+.codegraph/

@@ -2,6 +2,7 @@ package com.burstpick.camera.ui
 
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,6 +35,7 @@ import com.burstpick.camera.review.ReviewReducer
 import com.burstpick.camera.review.ReviewState
 import com.burstpick.camera.review.ScoredFrame
 import com.burstpick.camera.ui.camera.CameraScreen
+import com.burstpick.camera.ui.camera.rememberGalleryPermission
 import com.burstpick.camera.ui.dev.SettingsScreen
 import com.burstpick.camera.ui.gallery.GalleryScreen
 import com.burstpick.camera.ui.review.ReviewScreen
@@ -107,13 +109,28 @@ fun BurstPickApp(modifier: Modifier = Modifier) {
                 modifier = content,
             )
 
-            Destination.Gallery -> Column {
-                SimpleTopBar(title = "Gallery", onBack = { current = Destination.Camera })
-                GalleryScreen(
-                    items = galleryItems,
-                    onOpen = { /* full-screen viewer is the next increment */ },
-                    modifier = Modifier.weight(1f),
-                )
+            Destination.Gallery -> {
+                // Gallery access is a separate, softer permission: refusing it
+                // must not block the camera, so it is asked for on arrival here.
+                val (canReadPhotos, requestPhotos) = rememberGalleryPermission()
+                LaunchedEffect(canReadPhotos) {
+                    if (canReadPhotos) refreshGallery() else requestPhotos()
+                }
+                Column {
+                    SimpleTopBar(title = "Gallery", onBack = { current = Destination.Camera })
+                    if (canReadPhotos) {
+                        GalleryScreen(
+                            items = galleryItems,
+                            onOpen = { /* full-screen viewer is the next increment */ },
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        GalleryNeedsAccess(
+                            onRequest = requestPhotos,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
             }
 
             Destination.Settings, Destination.DevMode -> Column {
@@ -190,6 +207,31 @@ fun BurstPickApp(modifier: Modifier = Modifier) {
                 },
                 modifier = content,
             )
+        }
+    }
+}
+
+/** Shown when photo access is refused: the camera still works, the gallery does not. */
+@Composable
+private fun GalleryNeedsAccess(onRequest: () -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = "Gallery access needed",
+            style = MaterialTheme.typography.titleMedium,
+            color = BurstColors.TextPrimary,
+        )
+        Text(
+            text = "Allow photo access to see saved frames.",
+            style = MaterialTheme.typography.bodySmall,
+            color = BurstColors.TextSecondary,
+            modifier = Modifier.padding(top = 6.dp, bottom = 14.dp),
+        )
+        TextButton(onClick = onRequest) {
+            Text("Allow photos", color = BurstColors.Accent)
         }
     }
 }
