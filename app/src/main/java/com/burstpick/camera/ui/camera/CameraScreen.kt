@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -129,6 +130,9 @@ private fun CameraScreenContent(
     // Timer choice and the live countdown (null = not counting).
     var selfTimer by rememberSaveable { mutableStateOf(SelfTimer.Option.OFF) }
     var countdown by remember { mutableStateOf<Int?>(null) }
+    // Device roll for the horizon guide; null when the sensor is absent or the
+    // phone is held too far off horizon for a level line to mean anything.
+    val horizonRoll = rememberHorizonRoll()
 
     val cameraMissing = state.capabilities === CameraCapabilitiesState.Unsupported
 
@@ -202,6 +206,25 @@ private fun CameraScreenContent(
                     ),
                     style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()),
                 )
+            }
+        }
+
+        // Horizon guide: a line that turns amber when level.
+        horizonRoll?.let { roll ->
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val half = size.width * 0.18f
+                val level = com.burstpick.camera.camera.HorizonLevel.isLevel(roll)
+                val color = if (level) BurstColors.Accent else BurstColors.TextSecondary
+                rotate(degrees = roll, pivot = Offset(cx, cy)) {
+                    drawLine(
+                        color = color.copy(alpha = if (level) 1f else 0.6f),
+                        start = androidx.compose.ui.geometry.Offset(cx - half, cy),
+                        end = androidx.compose.ui.geometry.Offset(cx + half, cy),
+                        strokeWidth = 2.dp.toPx(),
+                    )
+                }
             }
         }
 
