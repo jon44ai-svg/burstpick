@@ -30,6 +30,11 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+        with:
+          # versionCode is derived from the commit count, so a shallow clone
+          # would report 1 on every build and reintroduce version downgrades.
+          fetch-depth: 0
+          fetch-tags: true
 
       # Android SDK is NOT on the GitHub runner image for API 37, so it must be
       # installed explicitly. Skipping this is the one mistake that makes an

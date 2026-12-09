@@ -30,6 +30,11 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The version name comes from the tag that triggered this run, and
+          # versionCode from the commit count; both need the full history.
+          fetch-depth: 0
+          fetch-tags: true
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
