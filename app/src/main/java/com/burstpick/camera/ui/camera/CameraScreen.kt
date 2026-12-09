@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +36,7 @@ import com.burstpick.camera.camera.BurstSession
 import com.burstpick.camera.camera.CameraCapabilities
 import com.burstpick.camera.camera.CameraCapabilitiesState
 import com.burstpick.camera.camera.FrameReader
+import com.burstpick.camera.camera.ZoomLadder
 import com.burstpick.camera.data.BurstSettings
 import com.burstpick.camera.data.MediaNaming
 import com.burstpick.camera.data.MediaStoreRepo
@@ -49,6 +51,7 @@ import com.burstpick.camera.ui.components.RuleOfThirdsGrid
 import com.burstpick.camera.ui.components.SettingsGearIcon
 import com.burstpick.camera.ui.components.ShutterButton
 import com.burstpick.camera.ui.theme.BurstColors
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -117,12 +120,28 @@ private fun CameraScreenContent(
 
     val cameraMissing = state.capabilities === CameraCapabilitiesState.Unsupported
 
+    // The ladder is rebuilt whenever the device's zoom range changes, so a lens
+    // switch (with its own range) cannot keep stale rungs.
+    val ladder = remember(state.capabilities.minZoom, state.capabilities.maxZoom) {
+        ZoomLadder.build(
+            availableLenses = state.capabilities.availableLenses,
+            min = state.capabilities.minZoom,
+            max = state.capabilities.maxZoom,
+        )
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(BurstColors.Ink)) {
         CameraViewfinder(
             modifier = Modifier.fillMaxSize(),
             lensFacing = state.capabilities.lensFacing,
             ratio = state.ratio,
             resolution = state.resolution,
+            ladder = ladder,
+            // Pinch reports a multiplicative factor, so the UI state follows what
+            // the controller actually applied rather than a guess.
+            onZoomChanged = { applied ->
+                state = CameraUiReducer.withZoom(state, applied)
+            },
             onControllerReady = { controller = it },
             onCapabilities = { caps ->
                 state = CameraUiReducer.withCapabilities(state, caps)
@@ -211,6 +230,7 @@ private fun CameraScreenContent(
         ) {
             ZoomPill(
                 state = state,
+                ladder = ladder,
                 onZoom = {
                     state = CameraUiReducer.withZoom(state, it)
                     controller?.setZoom(state.zoom)
@@ -376,21 +396,75 @@ private fun CameraScreenContent(
     }
 }
 
-/** Zoom pill; hidden entirely on a fixed-focus camera with one zoom level. */
+/**
+ * Zoom control: lens-labelled chips for the ladder stops, plus a continuous slider
+ * for everything between them.
+ *
+ * The chips are what make lens selection discoverable ("0.5x / 1x / 2x / 5x" reads
+ * as hardware); the slider is what makes zoom feel continuous, which chips alone
+ * cannot. Both drive the same clamped value.
+ */
 @Composable
-private fun ZoomPill(state: CameraUiState, onZoom: (Float) -> Unit) {
-    val chips = state.zoomChips
-    if (chips.size <= 1) return
+private fun ZoomPill(
+    state: CameraUiState,
+    ladder: List<ZoomLadder.Rung>,
+    onZoom: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val chips = ladder.map { it.ratio }.ifEmpty { state.zoomChips }
+    if (chips.size <= 1 && state.capabilities.maxZoom <= state.capabilities.minZoom) return
 
-    ChromePill {
-        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            chips.forEach { value ->
-                PillSegment(
-                    label = if (value == 1f) "1x" else "${value.toInt()}",
-                    selected = kotlin.math.abs(state.zoom - value) < 0.05f,
-                    onClick = { onZoom(value) },
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (chips.size > 1) {
+            ChromePill {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    chips.forEach { value ->
+                        PillSegment(
+                            label = formatZoom(value),
+                            selected = kotlin.math.abs(state.zoom - value) < 0.05f,
+                            onClick = { onZoom(value) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Official slider: without it, zoom can only land on the chips, which is
+        // the "not deep enough" complaint.
+        if (state.capabilities.maxZoom > state.capabilities.minZoom) {
+            // SliderState is created once per range and mutated, never re-keyed on
+            // value: re-keying rebuilds the state mid-drag and the thumb fights the
+            // finger.
+            val range = state.capabilities.minZoom..state.capabilities.maxZoom
+            val sliderState = remember(range) {
+                androidx.compose.material3.SliderState(
+                    value = state.zoom.coerceIn(range),
+                    trackRange = range,
                 )
             }
+            androidx.compose.runtime.LaunchedEffect(state.zoom) {
+                val clamped = state.zoom.coerceIn(range)
+                if (kotlin.math.abs(sliderState.value - clamped) > 0.01f) {
+                    sliderState.value = clamped
+                }
+            }
+            androidx.compose.material3.Slider(
+                state = sliderState,
+                onValueChange = onZoom,
+                modifier = Modifier.width(180.dp).height(24.dp),
+            )
         }
     }
 }
+
+/** Zoom labels: 0.5x, 1x, 2x — never 1.0x. */
+private fun formatZoom(value: Float): String =
+    if (kotlin.math.abs(value - value.roundToInt()) < 0.05f) {
+        "${value.roundToInt()}x"
+    } else {
+        "${"%.1f".format(value)}x"
+    }

@@ -12,6 +12,11 @@ data class CameraCapabilitiesState(
     val zoomRange: ClosedFloatingPointRange<Float>,
     val lensFacing: LensFacing,
     val hdrSupported: Boolean,
+    /**
+     * Lenses this camera actually exposes, widest first. Empty means the device
+     * reported nothing usable, in which case zoom stays digital on one sensor.
+     */
+    val availableLenses: List<ZoomLadder.LensCategory> = emptyList(),
 ) {
     enum class LensFacing { BACK, FRONT }
 

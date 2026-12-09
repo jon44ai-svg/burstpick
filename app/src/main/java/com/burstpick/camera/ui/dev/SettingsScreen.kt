@@ -19,6 +19,7 @@ import androidx.compose.material3.SliderState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,12 +74,21 @@ fun SettingsScreen(
                 "(${"%.1f".format(1000f / settings.interFrameDelayMs)} fps)",
             style = MaterialTheme.typography.labelMedium,
         )
-        val delayState = remember(settings.interFrameDelayMs) {
+        // Keyed on the range, not the value: re-keying on the value rebuilds the
+        // state on every drag delta, which is what made the thumb stutter.
+        val delayRange = BurstSettings.MIN_DELAY_MS.toFloat()..BurstSettings.MAX_DELAY_MS.toFloat()
+        val delayState = remember(delayRange) {
             SliderState(
                 value = settings.interFrameDelayMs.toFloat(),
                 steps = 20,
-                trackRange = BurstSettings.MIN_DELAY_MS.toFloat()..BurstSettings.MAX_DELAY_MS.toFloat(),
+                trackRange = delayRange,
             )
+        }
+        LaunchedEffect(settings.interFrameDelayMs) {
+            val target = settings.interFrameDelayMs.toFloat()
+            if (kotlin.math.abs(delayState.value - target) > 0.5f) {
+                delayState.value = target
+            }
         }
         Slider(
             state = delayState,
@@ -153,14 +163,7 @@ fun SettingsScreen(
 
 @Composable
 private fun WeightSlider(label: String, value: Float, onChange: (Float) -> Unit) {
-    Column {
-        Text("$label  ${"%.2f".format(value)}", style = MaterialTheme.typography.labelMedium)
-        // SliderState overload: the value-based overload is deprecated in
-        // material3 1.5.0. The state is remembered on `value` so an external
-        // change (import) is reflected immediately.
-        val state = remember(value) { SliderState(value = value, steps = 0, trackRange = 0f..1f) }
-        Slider(state = state, onValueChange = onChange)
-    }
+    StableSlider(label = label, value = value, range = 0f..1f, format = "%.2f", onChange = onChange)
 }
 
 @Composable
@@ -170,12 +173,41 @@ private fun ThresholdSlider(
     range: ClosedFloatingPointRange<Float>,
     onChange: (Float) -> Unit,
 ) {
+    StableSlider(label = label, value = value, range = range, format = "%.2f", onChange = onChange)
+}
+
+/**
+ * A slider whose drag state survives its own value changes.
+ *
+ * The previous version created `SliderState` inside `remember(value)`, so every
+ * `onValueChange` wrote a new value into settings, which changed the remember key,
+ * which rebuilt the state mid-gesture — the thumb stuttered and fought the finger.
+ *
+ * The state is now keyed only on the range (it must be rebuilt when the bounds
+ * change), and the value is pushed into it from the outside via LaunchedEffect so
+ * an import that changes settings still moves the thumb.
+ */
+@Composable
+private fun StableSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    format: String,
+    onChange: (Float) -> Unit,
+) {
     Column {
         Text(
-            "$label  ${"%.2f".format(value)}",
+            "$label  ${format.format(value)}",
             style = MaterialTheme.typography.labelMedium,
         )
-        val state = remember(value) { SliderState(value = value, steps = 0, trackRange = range) }
+        val state = remember(range) { SliderState(value = value, steps = 0, trackRange = range) }
+        LaunchedEffect(value) {
+            // Only correct when the incoming value differs, so this does not fight
+            // the user's own drag.
+            if (kotlin.math.abs(state.value - value) > 1e-4f) {
+                state.value = value
+            }
+        }
         Slider(state = state, onValueChange = onChange)
     }
 }
