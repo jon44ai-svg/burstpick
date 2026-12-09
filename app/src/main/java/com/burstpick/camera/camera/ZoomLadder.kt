@@ -76,7 +76,12 @@ object ZoomLadder {
         val order = availableLenses.distinct()
         val ultra = LensCategory.ULTRA_WIDE.takeIf { it in order }
         val tele = LensCategory.TELEPHOTO.takeIf { it in order }
-        val standard = LensCategory.DEFAULT.takeIf { it in order } ?: order.firstOrNull()
+        // DEFAULT is the fallback even if the device did not enumerate it: an
+        // unlabelled camera can still zoom digitally, and a null lens would make
+        // every stop unusable.
+        val standard = LensCategory.DEFAULT.takeIf { it in order }
+            ?: order.firstOrNull()
+            ?: LensCategory.DEFAULT
 
         return candidates.map { ratio ->
             val lens = when {
