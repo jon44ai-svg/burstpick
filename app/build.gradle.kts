@@ -9,12 +9,42 @@ android {
     compileSdk = 37
     compileSdkMinor = 2
 
+    // Version numbers are derived, never hard-coded. A constant versionCode is
+    // what made every rebuild a "downgrade" that Android refused to install over
+    // the previous one (INSTALL_FAILED_VERSION_DOWNGRADE).
+    //
+    // versionCode tracks the git commit count, so it rises with every commit and
+    // is monotonic along the branch history that gets installed. Release builds
+    // may override it (BURSTPICK_VERSION_CODE) when a tag has to be re-cut.
+    val gitCommitCount = providers.exec {
+        commandLine("git", "rev-list", "--count", "HEAD")
+    }.standardOutput.asText.map { it.trim().toIntOrNull() ?: 1 }.orElse(1)
+
+    val overrideCode = providers.environmentVariable("BURSTPICK_VERSION_CODE")
+        .map { it.toIntOrNull() }
+
+    // A tagged commit is a real release and takes its name from the tag;
+    // anything else is a development build and says so. `git tag --points-at`
+    // exits 0 with empty output when nothing matches, unlike
+    // `git describe --exact-match`, which exits 128 and would fail the build on
+    // every ordinary commit.
+    val exactTag = providers.exec {
+        commandLine("git", "tag", "--points-at", "HEAD", "--list", "v*")
+    }.standardOutput.asText.map { it.lines().firstOrNull { l -> l.isNotBlank() }?.trim() ?: "" }
+
+    val baseVersion = "0.1.0"
+    val derivedName = exactTag.zip(gitCommitCount) { tag, count ->
+        if (tag.startsWith("v") && tag.length > 1) tag.removePrefix("v") else "$baseVersion-dev.$count"
+    }.orElse("$baseVersion-dev")
+
     defaultConfig {
         applicationId = "com.burstpick.camera"
         minSdk = 31
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = overrideCode.orElse(gitCommitCount).get().coerceAtLeast(1)
+        versionName = providers.environmentVariable("BURSTPICK_VERSION_NAME")
+            .orElse(derivedName)
+            .get()
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
