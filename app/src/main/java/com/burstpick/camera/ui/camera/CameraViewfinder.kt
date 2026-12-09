@@ -2,6 +2,7 @@ package com.burstpick.camera.ui.camera
 
 import android.content.Context
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -42,6 +43,7 @@ fun CameraViewfinder(
     resolution: CameraCapabilities.Resolution = CameraCapabilities.Resolution.MEDIUM,
     ladder: List<ZoomLadder.Rung> = emptyList(),
     onZoomChanged: (Float) -> Unit = { },
+    onTapToFocus: (Float, Float) -> Boolean = { _, _ -> false },
     onControllerReady: (BurstCameraController?) -> Unit,
     onCapabilities: (CameraCapabilitiesState) -> Unit,
 ) {
@@ -58,16 +60,27 @@ fun CameraViewfinder(
         // Pinch is detected on the Compose side; `zoomChange` is a multiplicative
         // factor, which is what keeps consecutive pinches continuous instead of
         // snapping back to a base value.
-        modifier = modifier.pointerInput(controller) {
-            detectTransformGestures { _, _, zoomChange, _ ->
-                if (zoomChange != 1f) {
-                    scope.launch {
-                        runCatching { controller.applyZoomDelta(zoomChange, ladder) }
-                            .onSuccess(onZoomChanged)
-                    }
+        modifier = modifier
+            .pointerInput(controller) {
+                detectTapGestures { offset ->
+                    // Fractions, not pixels: the controller converts using the
+                    // preview's own metering factory, so letterboxing and rotation
+                    // are accounted for in one place.
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val h = size.height.toFloat().coerceAtLeast(1f)
+                    onTapToFocus(offset.x / w, offset.y / h)
                 }
             }
-        },
+            .pointerInput(controller) {
+                detectTransformGestures { _, _, zoomChange, _ ->
+                    if (zoomChange != 1f) {
+                        scope.launch {
+                            runCatching { controller.applyZoomDelta(zoomChange, ladder) }
+                                .onSuccess(onZoomChanged)
+                        }
+                    }
+                }
+            },
         factory = { ctx ->
             PreviewView(ctx).also { view ->
                 view.implementationMode = PreviewView.ImplementationMode.COMPATIBLE

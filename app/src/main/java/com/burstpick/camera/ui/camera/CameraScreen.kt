@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -122,6 +123,8 @@ private fun CameraScreenContent(
     // Flash preference survives rotation; controllers are recreated on lens change
     // but the user's choice should not reset with them.
     var flash by remember { mutableStateOf(FlashState()) }
+    // Focus ring position in preview fractions, or null when not focusing.
+    var focusRing by remember { mutableStateOf<Offset?>(null) }
 
     val cameraMissing = state.capabilities === CameraCapabilitiesState.Unsupported
 
@@ -147,6 +150,13 @@ private fun CameraScreenContent(
             onZoomChanged = { applied ->
                 state = CameraUiReducer.withZoom(state, applied)
             },
+            onTapToFocus = { x, y ->
+                val ok = controller?.focusAt(x, y) == true
+                // Only show the ring when the camera accepted the request; a ring
+                // over a failed focus implies a lock the user cannot rely on.
+                focusRing = if (ok) Offset(x, y) else focusRing
+                ok
+            },
             onControllerReady = { ready ->
                 controller = ready
                 // A newly bound controller has no flash preference yet; hand it the
@@ -167,6 +177,28 @@ private fun CameraScreenContent(
         // always-on overlay fights the image the user is composing.
         if (gridOn) {
             RuleOfThirdsGrid(Modifier.fillMaxSize())
+        }
+
+        // Focus ring: drawn at the tapped point and faded out, so the user gets
+        // confirmation that the tap registered without a permanent marker.
+        focusRing?.let { point ->
+            val fade = remember { androidx.compose.animation.core.Animatable(1f) }
+            androidx.compose.runtime.LaunchedEffect(point) {
+                fade.snapTo(1f)
+                fade.animateTo(0f, androidx.compose.animation.core.tween(900))
+                focusRing = null
+            }
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                drawCircle(
+                    color = BurstColors.Accent.copy(alpha = fade.value),
+                    radius = 34.dp.toPx(),
+                    center = Offset(
+                        point.x * size.width,
+                        point.y * size.height,
+                    ),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()),
+                )
+            }
         }
 
         if (cameraMissing) {
