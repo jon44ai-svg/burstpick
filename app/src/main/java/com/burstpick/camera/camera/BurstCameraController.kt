@@ -335,7 +335,52 @@ class BurstCameraController(private val context: Context) {
             // HDR via CameraX Extensions is a device-pass item; false here means
             // the UI honestly shows "HDR not supported" rather than lying.
             hdrSupported = false,
+            availableLenses = resolveAvailableLenses(bound, lensFacing),
         )
+    }
+
+    /**
+     * Lenses the device can actually bind, widest first.
+     *
+     * CameraX does not expose "list your lenses", so each category is probed by
+     * asking the provider whether a selector for it resolves to a camera. The
+     * probe is cheap (no binding) and gives an honest answer instead of guessing
+     * from the zoom range — a device can report maxZoomRatio 8 with one lens.
+     */
+    private fun resolveAvailableLenses(
+        bound: androidx.camera.core.Camera,
+        lensFacing: CameraCapabilitiesState.LensFacing,
+    ): List<ZoomLadder.LensCategory> {
+        val provider = provider ?: return emptyList()
+        val facing = when (lensFacing) {
+            CameraCapabilitiesState.LensFacing.BACK ->
+                androidx.camera.core.CameraSelector.LENS_FACING_BACK
+            CameraCapabilitiesState.LensFacing.FRONT ->
+                androidx.camera.core.CameraSelector.LENS_FACING_FRONT
+        }
+        // Widest first, matching ZoomLadder's expectation.
+        return listOf(
+            ZoomLadder.LensCategory.ULTRA_WIDE,
+            ZoomLadder.LensCategory.DEFAULT,
+            ZoomLadder.LensCategory.TELEPHOTO,
+        ).filter { category ->
+            runCatching {
+                val selector = CameraSelectorFactory.forLensCategory(lensFacing, category)
+                // hasCamera is the real question: it resolves the selector against
+                // the provider without binding, so it answers "could I bind this?"
+                // rather than "is something bound?".
+                provider.hasCamera(selector)
+            }.getOrDefault(false)
+        }.ifEmpty {
+            // The bound camera exists but no category matched — an unlabelled
+            // sensor. Treat it as the default lens so zoom stays digital rather
+            // than reporting no camera at all.
+            if (bound.cameraInfo.lensFacing == facing) {
+                listOf(ZoomLadder.LensCategory.DEFAULT)
+            } else {
+                emptyList()
+            }
+        }
     }
 
     /** Pixels plus dimensions for scoring. */
