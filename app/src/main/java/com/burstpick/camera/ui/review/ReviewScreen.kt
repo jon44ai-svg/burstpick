@@ -187,7 +187,6 @@ private fun FramePreview(
             source = frame.path,
             contentDescription = "Frame ${frame.score.frameIndex + 1}",
             modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)),
-            maxPixels = 900_000,
             fallbackText = "#${frame.score.frameIndex + 1}",
         )
 
@@ -285,7 +284,6 @@ private fun Thumbnail(
             source = frame.path,
             contentDescription = "Frame $rank",
             modifier = Modifier.fillMaxSize(),
-            maxPixels = 20_000,
         )
         if (!isKept) {
             // Dim discarded frames so the strip reads at a glance, the way the

@@ -89,7 +89,6 @@ fun GalleryScreen(
                     uri = uri,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
-                    maxPixels = 40_000,
                 )
                 Text(
                     text = shortDate(item.dateAdded),
