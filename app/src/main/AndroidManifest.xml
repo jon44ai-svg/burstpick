@@ -19,6 +19,12 @@
          photos only. Declaring this lets the gallery (M2) still show what it
          is allowed to see instead of the permission silently degrading. -->
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <!-- The gallery's below-33 branch requests READ_EXTERNAL_STORAGE, and a
+         runtime request for an undeclared permission is denied instantly with no
+         prompt, so this must be declared even though it is capped. -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
