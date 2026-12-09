@@ -275,7 +275,10 @@ class BurstCameraController(private val context: Context) {
         val bound = provider ?: return
         rebindMutex.withLock {
             if (boundLens == lens) return@withLock
-            val selector = CameraSelectorFactory.forLensCategory(args.lensFacing, lens)
+            val selector = CameraSelectorFactory.forPhysicalCamera(
+                args.lensFacing,
+                lensIds[lens],
+            )
             val ok = runCatching {
                 bound.unbindAll()
                 bound.bindToLifecycle(
@@ -292,7 +295,10 @@ class BurstCameraController(private val context: Context) {
                 runCatching {
                     bound.bindToLifecycle(
                         args.lifecycleOwner,
-                        CameraSelectorFactory.forLensCategory(args.lensFacing, boundLens),
+                        CameraSelectorFactory.forPhysicalCamera(
+                            args.lensFacing,
+                            boundLens?.let { lensIds[it] },
+                        ),
                         buildPreview(args.previewView),
                         buildCapture(args.ratio, args.resolution),
                     )
@@ -328,6 +334,8 @@ class BurstCameraController(private val context: Context) {
         _minZoom = minOf(min, max)
         _maxZoom = maxOf(min, max)
         _zoom.value = _zoom.value.coerceIn(_minZoom, _maxZoom)
+        val lenses = resolveAvailableLenses(bound, lensFacing)
+        lensIds = lenses.associate { (id, category) -> category to id }
         return CameraCapabilitiesState(
             supportedRatios = CameraCapabilities.Ratio.entries.toList(),
             zoomRange = minOf(min, max)..maxOf(min, max),
@@ -335,52 +343,59 @@ class BurstCameraController(private val context: Context) {
             // HDR via CameraX Extensions is a device-pass item; false here means
             // the UI honestly shows "HDR not supported" rather than lying.
             hdrSupported = false,
-            availableLenses = resolveAvailableLenses(bound, lensFacing),
+            availableLenses = lenses.map { it.second },
         )
     }
 
+    /** Physical camera id per lens, resolved alongside the capabilities. */
+    private var lensIds: Map<ZoomLadder.LensCategory, String> = emptyMap()
+
     /**
-     * Lenses the device can actually bind, widest first.
+     * Lenses the device can actually bind, widest first, with their physical ids.
      *
-     * CameraX does not expose "list your lenses", so each category is probed by
-     * asking the provider whether a selector for it resolves to a camera. The
-     * probe is cheap (no binding) and gives an honest answer instead of guessing
-     * from the zoom range — a device can report maxZoomRatio 8 with one lens.
+     * CameraX exposes no "list your lenses", and `setLensCategory` is library-only,
+     * so the physical cameras are read from Camera2 interop: their ids from
+     * `CameraCharacteristics`, and their focal lengths to tell wide from tele.
+     * Returns empty when the device reports a single physical camera, which is the
+     * signal to keep zoom digital.
+     *
+     * Camera2 interop is annotated experimental. Opting in here — rather than
+     * project-wide — keeps the acknowledgement scoped to the one function that
+     * reads camera2 characteristics, so future interop usage still has to be
+     * considered on its own.
      */
+    @androidx.annotation.OptIn(
+        androidx.camera.camera2.interop.ExperimentalCamera2Interop::class,
+    )
     private fun resolveAvailableLenses(
         bound: androidx.camera.core.Camera,
         lensFacing: CameraCapabilitiesState.LensFacing,
-    ): List<ZoomLadder.LensCategory> {
-        val provider = provider ?: return emptyList()
-        val facing = when (lensFacing) {
-            CameraCapabilitiesState.LensFacing.BACK ->
-                androidx.camera.core.CameraSelector.LENS_FACING_BACK
-            CameraCapabilitiesState.LensFacing.FRONT ->
-                androidx.camera.core.CameraSelector.LENS_FACING_FRONT
-        }
-        // Widest first, matching ZoomLadder's expectation.
-        return listOf(
-            ZoomLadder.LensCategory.ULTRA_WIDE,
-            ZoomLadder.LensCategory.DEFAULT,
-            ZoomLadder.LensCategory.TELEPHOTO,
-        ).filter { category ->
-            runCatching {
-                val selector = CameraSelectorFactory.forLensCategory(lensFacing, category)
-                // hasCamera is the real question: it resolves the selector against
-                // the provider without binding, so it answers "could I bind this?"
-                // rather than "is something bound?".
-                provider.hasCamera(selector)
-            }.getOrDefault(false)
-        }.ifEmpty {
-            // The bound camera exists but no category matched — an unlabelled
-            // sensor. Treat it as the default lens so zoom stays digital rather
-            // than reporting no camera at all.
-            if (bound.cameraInfo.lensFacing == facing) {
-                listOf(ZoomLadder.LensCategory.DEFAULT)
-            } else {
-                emptyList()
+    ): List<Pair<String, ZoomLadder.LensCategory>> {
+        return runCatching {
+            val cameraId = androidx.camera.camera2.interop.Camera2CameraInfo
+                .from(bound.cameraInfo)
+                .cameraId
+            val manager = context.getSystemService(android.content.Context.CAMERA_SERVICE)
+                as android.hardware.camera2.CameraManager
+
+            val physicalIds = manager.getCameraCharacteristics(cameraId)
+                .physicalCameraIds
+                .toList()
+
+            // One physical camera means the logical camera is not composed of
+            // lenses: keep zoom digital and do not offer lens steps.
+            if (physicalIds.size <= 1) return emptyList()
+
+            val focalLengths = physicalIds.map { id ->
+                runCatching {
+                    manager.getCameraCharacteristics(id)
+                        .get(android.hardware.camera2.CameraCharacteristics
+                            .LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                        ?.firstOrNull() ?: 0f
+                }.getOrDefault(0f)
             }
-        }
+            LensResolution.orderedLenses(physicalIds, focalLengths)
+        }.getOrDefault(emptyList())
     }
 
     /** Pixels plus dimensions for scoring. */
@@ -433,17 +448,20 @@ internal object CameraSelectorFactory {
             .build()
 
     /**
-     * Selector for a specific physical lens, so zoom can change sensor instead of
+     * Selector for a specific physical camera, so zoom can change sensor instead of
      * cropping one.
      *
-     * `setLensCategory` is first-party CameraX 1.7.0 API, not camera2 interop, so
-     * this needs no extra dependency. A category the device does not expose throws
-     * inside `bindToLifecycle`, which `bindUseCases` already handles by reporting
-     * Unsupported — so an over-eager ladder degrades instead of crashing.
+     * Uses `setPhysicalCameraId`, which is public API. The tempting
+     * `setLensCategory` exists in camera-core 1.7.0 but is
+     * `@RestrictTo(LIBRARY_GROUP)` — lint rejects it from an app module, which is
+     * how this was caught.
+     *
+     * A physical id the device does not recognise throws inside
+     * `bindToLifecycle`, which the caller handles by restoring the previous lens.
      */
-    fun forLensCategory(
+    fun forPhysicalCamera(
         lens: CameraCapabilitiesState.LensFacing,
-        category: ZoomLadder.LensCategory?,
+        physicalCameraId: String?,
     ): androidx.camera.core.CameraSelector {
         val builder = androidx.camera.core.CameraSelector.Builder()
             .requireLensFacing(
@@ -454,20 +472,9 @@ internal object CameraSelectorFactory {
                         androidx.camera.core.CameraSelector.LENS_FACING_FRONT
                 },
             )
-        if (category != null) {
-            builder.setLensCategory(category.toCameraXCategory())
+        if (physicalCameraId != null) {
+            builder.setPhysicalCameraId(physicalCameraId)
         }
         return builder.build()
     }
-
-    /** Maps our pure enum onto the CameraX constants, keeping CameraX out of the ladder. */
-    private fun ZoomLadder.LensCategory.toCameraXCategory(): Int =
-        when (this) {
-            ZoomLadder.LensCategory.ULTRA_WIDE ->
-                androidx.camera.core.CameraSelector.LENS_CATEGORY_ULTRA_WIDE
-            ZoomLadder.LensCategory.DEFAULT ->
-                androidx.camera.core.CameraSelector.LENS_CATEGORY_DEFAULT
-            ZoomLadder.LensCategory.TELEPHOTO ->
-                androidx.camera.core.CameraSelector.LENS_CATEGORY_TELEPHOTO
-        }
 }
