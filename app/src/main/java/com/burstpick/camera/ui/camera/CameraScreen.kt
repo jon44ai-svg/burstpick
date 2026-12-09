@@ -35,6 +35,7 @@ import com.burstpick.camera.camera.BurstCameraController
 import com.burstpick.camera.camera.BurstSession
 import com.burstpick.camera.camera.CameraCapabilities
 import com.burstpick.camera.camera.CameraCapabilitiesState
+import com.burstpick.camera.camera.FlashState
 import com.burstpick.camera.camera.FrameReader
 import com.burstpick.camera.camera.ZoomLadder
 import com.burstpick.camera.data.BurstSettings
@@ -43,6 +44,7 @@ import com.burstpick.camera.data.MediaStoreRepo
 import com.burstpick.camera.ui.components.ChromePill
 import com.burstpick.camera.ui.components.CircleIconButton
 import com.burstpick.camera.ui.components.FlashOffIcon
+import com.burstpick.camera.ui.components.FlashOnIcon
 import com.burstpick.camera.ui.components.FlipCameraIcon
 import com.burstpick.camera.ui.components.GridIcon
 import com.burstpick.camera.ui.components.ModeBar
@@ -117,6 +119,9 @@ private fun CameraScreenContent(
     var mode by rememberSaveable { mutableStateOf(CaptureMode.Burst) }
     var captureProgress by remember { mutableStateOf<Float?>(null) }
     var capturing by remember { mutableStateOf(false) }
+    // Flash preference survives rotation; controllers are recreated on lens change
+    // but the user's choice should not reset with them.
+    var flash by remember { mutableStateOf(FlashState()) }
 
     val cameraMissing = state.capabilities === CameraCapabilitiesState.Unsupported
 
@@ -142,9 +147,18 @@ private fun CameraScreenContent(
             onZoomChanged = { applied ->
                 state = CameraUiReducer.withZoom(state, applied)
             },
-            onControllerReady = { controller = it },
+            onControllerReady = { ready ->
+                controller = ready
+                // A newly bound controller has no flash preference yet; hand it the
+                // one the user already chose so a lens switch does not silently
+                // reset flash to AUTO.
+                if (ready != null) ready.applyFlash(flash)
+            },
             onCapabilities = { caps ->
                 state = CameraUiReducer.withCapabilities(state, caps)
+                // Flash availability comes from the bound camera, not from HDR
+                // support, which is a different capability entirely.
+                flash = flash.copy(available = controller?.isFlashAvailable == true)
                 controller?.setZoom(state.zoom)
             },
         )
@@ -175,16 +189,36 @@ private fun CameraScreenContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                // Flash is reported unsupported by the driver, so it renders in
-                // the secondary colour instead of pretending to be a live toggle.
-                FlashOffIcon(
-                    modifier = Modifier.size(24.dp),
-                    color = if (state.capabilities.hdrSupported) {
-                        BurstColors.TextPrimary
-                    } else {
-                        BurstColors.TextSecondary
-                    },
-                )
+                // Flash: amber when a mode other than OFF is active, greyed when the
+                // device has no flash unit. Previously this icon had no handler, so
+                // it looked like a control and did nothing.
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = flash.available,
+                        ) {
+                            val next = flash.next()
+                            flash = next
+                            controller?.applyFlash(next)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when (flash.mode) {
+                        FlashState.FlashMode.OFF, FlashState.FlashMode.TORCH ->
+                            FlashOffIcon(
+                                modifier = Modifier.size(24.dp),
+                                color = flashColor(flash),
+                            )
+                        else -> FlashOnIcon(
+                            modifier = Modifier.size(24.dp),
+                            color = flashColor(flash),
+                        )
+                    }
+                }
                 // Grid toggle: amber when on, so the state is obvious without a label.
                 Box(
                     modifier = Modifier
@@ -468,3 +502,15 @@ private fun formatZoom(value: Float): String =
     } else {
         "${"%.1f".format(value)}x"
     }
+
+/**
+ * Tint for the flash control.
+ *
+ * Amber whenever flash will actually fire, so the state reads at a glance; grey
+ * when the device has no flash unit, because a coloured control implies it works.
+ */
+private fun flashColor(state: FlashState) = when {
+    !state.available -> BurstColors.TextDisabled
+    state.mode == FlashState.FlashMode.OFF -> BurstColors.TextPrimary
+    else -> BurstColors.Accent
+}

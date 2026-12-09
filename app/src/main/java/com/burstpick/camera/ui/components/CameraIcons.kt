@@ -6,6 +6,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FlashOff
+import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -27,6 +28,11 @@ import androidx.compose.ui.graphics.Color
 @Composable
 fun FlashOffIcon(color: Color, modifier: Modifier = Modifier) {
     Icon(Icons.Filled.FlashOff, contentDescription = "Flash off", tint = color, modifier = modifier)
+}
+
+@Composable
+fun FlashOnIcon(color: Color, modifier: Modifier = Modifier) {
+    Icon(Icons.Filled.FlashOn, contentDescription = "Flash on", tint = color, modifier = modifier)
 }
 
 @Composable

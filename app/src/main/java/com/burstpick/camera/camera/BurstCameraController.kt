@@ -59,6 +59,9 @@ class BurstCameraController(private val context: Context) {
     /** Lens currently bound; null until the first bind resolves it. */
     private var boundLens: ZoomLadder.LensCategory? = null
 
+    /** Current flash preference, read whenever a capture use case is built. */
+    private var flashState: FlashState = FlashState()
+
     /** Serialises rebinds so a fast pinch cannot interleave two bindToLifecycle calls. */
     private val rebindMutex = kotlinx.coroutines.sync.Mutex()
 
@@ -167,8 +170,41 @@ class BurstCameraController(private val context: Context) {
         return ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setResolutionSelector(resolutionSelector)
+            .setFlashMode(flashModeFor(flashState))
             .build()
     }
+
+    /**
+     * Applies the flash state to the capture use case.
+     *
+     * `FLASH_MODE_TORCH` is deliberately never set here: torch is driven through
+     * `CameraControl.enableTorch` so it can stay on between captures, while
+     * `ImageCapture`'s flash mode governs a single shot. Passing TORCH to a capture
+     * use case is rejected by some devices.
+     */
+    private fun flashModeFor(state: FlashState): Int = when (state.captureMode()) {
+        FlashState.FlashMode.OFF -> ImageCapture.FLASH_MODE_OFF
+        FlashState.FlashMode.AUTO -> ImageCapture.FLASH_MODE_AUTO
+        FlashState.FlashMode.ON, FlashState.FlashMode.TORCH -> ImageCapture.FLASH_MODE_ON
+    }
+
+    /**
+     * Updates flash and torch on the live binding.
+     *
+     * Torch is the only one that needs the camera control; the capture flash mode
+     * is read when the next ImageCapture is built, which the rebind path does.
+     */
+    fun applyFlash(state: FlashState) {
+        flashState = state
+        runCatching { camera?.cameraControl?.enableTorch(state.torchOn) }
+        imageCapture?.flashMode = flashModeFor(state)
+    }
+
+    /** Whether the bound camera actually has a flash unit. */
+    private var flashAvailable: Boolean = false
+
+    /** Exposed for the UI: a dead flash control must render as unavailable. */
+    val isFlashAvailable: Boolean get() = flashAvailable
 
     /** Best-effort target size from the requested preset. */
     private fun targetSizeFor(
@@ -334,6 +370,10 @@ class BurstCameraController(private val context: Context) {
         _minZoom = minOf(min, max)
         _maxZoom = maxOf(min, max)
         _zoom.value = _zoom.value.coerceIn(_minZoom, _maxZoom)
+        // A camera with no flash unit must not offer one: cycling a dead icon
+        // implies the flash fired.
+        flashAvailable = bound.cameraInfo.hasFlashUnit()
+        flashState = flashState.copy(available = flashAvailable)
         val lenses = resolveAvailableLenses(bound, lensFacing)
         lensIds = lenses.associate { (id, category) -> category to id }
         return CameraCapabilitiesState(
