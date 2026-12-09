@@ -76,6 +76,20 @@ back to `ScaleGestureDetector` over the existing `AndroidView` (the GrapheneOS
 pattern, ~12 lines) and keep tap-to-focus manual. Recorded so this is a decision
 with an exit, not a bet.
 
+**Outcome (M9, taken):** the conflict is real and the fallback was used.
+`camera-compose:1.7.0` declares `androidx.compose.ui:ui:1.11.2` while this
+project's BOM pins 1.13.1 — a two-minor gap that Gradle would resolve upward and
+that could not be validated without a device. Pinch was implemented with
+`detectTransformGestures` on the existing `AndroidView` instead, and the rebind
+logic stayed in the controller where it is unit-testable.
+
+The separate finding that made this cheap: **lens selection never needed
+`camera-compose` at all.** `CameraSelector.Builder.setLensCategory` is in
+`camera-core`, already a dependency. So the migration would only have bought the
+gesture plumbing, not the lens switching, which was the larger half of the work.
+Tap-to-focus (M10) remains open and will use `CameraControl.startFocusAndMetering`
+directly rather than adopting `camera-compose` for one feature.
+
 ### D2. Zoom is delta-based through one clamp point
 
 Adopt OpenCamera's shape: every input (pinch, chips, slider, volume key) calls
