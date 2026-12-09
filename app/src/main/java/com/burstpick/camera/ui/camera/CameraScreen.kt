@@ -1,5 +1,6 @@
 package com.burstpick.camera.ui.camera
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +36,8 @@ import com.burstpick.camera.camera.CameraCapabilities
 import com.burstpick.camera.camera.CameraCapabilitiesState
 import com.burstpick.camera.camera.FrameReader
 import com.burstpick.camera.data.BurstSettings
+import com.burstpick.camera.data.MediaNaming
+import com.burstpick.camera.data.MediaStoreRepo
 import com.burstpick.camera.ui.components.ChromePill
 import com.burstpick.camera.ui.components.CircleIconButton
 import com.burstpick.camera.ui.components.FlashOffIcon
@@ -46,7 +49,18 @@ import com.burstpick.camera.ui.components.RuleOfThirdsGrid
 import com.burstpick.camera.ui.components.SettingsGearIcon
 import com.burstpick.camera.ui.components.ShutterButton
 import com.burstpick.camera.ui.theme.BurstColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Capture modes the shutter supports. */
+enum class CaptureMode(val label: String) {
+    /** One frame, saved straight away — ordinary camera behaviour. */
+    Photo("PHOTO"),
+
+    /** A burst of frames, analysed and offered for review. */
+    Burst("BURST"),
+}
 
 /**
  * Live camera screen, laid out to match the reference design.
@@ -55,27 +69,55 @@ import kotlinx.coroutines.launch
  * taking vertical space from it, which is how the reference keeps the preview
  * large on a phone. Order top→bottom mirrors it — icon row, preview with thirds
  * grid, zoom pill, mode bar, ratio pill, shutter row.
+ *
+ * Two modes: PHOTO takes one frame and saves it immediately; BURST runs the
+ * scoring session and hands the batch to review. There is no VIDEO mode — the app
+ * has no encoder, and a tab that does nothing is worse than no tab.
  */
 @Composable
 fun CameraScreen(
     settings: BurstSettings,
     onBurstComplete: (BurstSession.Outcome) -> Unit,
     modifier: Modifier = Modifier,
-    onOpenSettings: () -> Unit = {},
-    onOpenGallery: () -> Unit = {},
+    onOpenSettings: () -> Unit = { },
+    onOpenGallery: () -> Unit = { },
+) {
+    // The whole screen sits behind the permission gate, so nothing below can run
+    // against a camera that was never granted.
+    CameraPermissionGate(modifier = modifier) {
+        CameraScreenContent(
+            settings = settings,
+            onBurstComplete = onBurstComplete,
+            onOpenSettings = onOpenSettings,
+            onOpenGallery = onOpenGallery,
+        )
+    }
+}
+
+/** The camera UI proper; only composed once CAMERA is granted. */
+@Composable
+private fun CameraScreenContent(
+    settings: BurstSettings,
+    onBurstComplete: (BurstSession.Outcome) -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenGallery: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val mediaStore = remember { MediaStoreRepo(context.contentResolver) }
 
     var state by remember { mutableStateOf(CameraUiState()) }
     var controller by remember { mutableStateOf<BurstCameraController?>(null) }
-    var gridOn by remember { mutableStateOf(true) }
+    // Saveable so the toggle survives rotation: a grid the user turned off
+    // reappearing on rotate would feel like the setting did not stick.
+    var gridOn by rememberSaveable { mutableStateOf(false) }
+    var mode by rememberSaveable { mutableStateOf(CaptureMode.Burst) }
     var captureProgress by remember { mutableStateOf<Float?>(null) }
     var capturing by remember { mutableStateOf(false) }
 
     val cameraMissing = state.capabilities === CameraCapabilitiesState.Unsupported
 
-    Box(modifier = modifier.fillMaxSize().background(BurstColors.Ink)) {
+    Box(modifier = Modifier.fillMaxSize().background(BurstColors.Ink)) {
         CameraViewfinder(
             modifier = Modifier.fillMaxSize(),
             lensFacing = state.capabilities.lensFacing,
@@ -88,6 +130,8 @@ fun CameraScreen(
             },
         )
 
+        // Grid is off by default: the reference shows a clean preview, and an
+        // always-on overlay fights the image the user is composing.
         if (gridOn) {
             RuleOfThirdsGrid(Modifier.fillMaxSize())
         }
@@ -122,32 +166,37 @@ fun CameraScreen(
                         BurstColors.TextSecondary
                     },
                 )
+                // Grid toggle: amber when on, so the state is obvious without a label.
                 Box(
                     modifier = Modifier
-                        .size(24.dp)
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                         ) { gridOn = !gridOn },
+                    contentAlignment = Alignment.Center,
                 ) {
                     GridIcon(
                         color = if (gridOn) BurstColors.Accent else BurstColors.TextPrimary,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.size(24.dp),
                     )
                 }
             }
             Box(
                 modifier = Modifier
-                    .size(24.dp)
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = onOpenSettings,
                     ),
+                contentAlignment = Alignment.Center,
             ) {
                 SettingsGearIcon(
                     color = BurstColors.TextPrimary,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.size(24.dp),
                 )
             }
         }
@@ -170,11 +219,13 @@ fun CameraScreen(
 
             Spacer(Modifier.height(12.dp))
 
+            // No VIDEO tab: there is no recorder behind it.
             ModeBar(
-                modes = listOf("PHOTO", "BURST", "VIDEO"),
-                selected = "BURST",
-                onSelect = { /* only BURST exists; the rest are intentionally inert */ },
-                enabledModes = setOf("BURST"),
+                modes = CaptureMode.entries.map { it.label },
+                selected = mode.label,
+                onSelect = { label ->
+                    CaptureMode.entries.firstOrNull { it.label == label }?.let { mode = it }
+                },
             )
 
             Spacer(Modifier.height(8.dp))
@@ -223,34 +274,69 @@ fun CameraScreen(
                     onClick = {
                         val cam = controller
                         if (cam == null || capturing) return@ShutterButton
-                        capturing = true
-                        captureProgress = 0f
-                        scope.launch {
-                            val session = BurstSession(
-                                cacheDir = context.cacheDir,
-                                settings = settings,
-                                frameReader = { file -> FrameReader.readGray(file) },
-                            )
-                            val outcome = session.run(
-                                frameCount = settings.frameCount,
-                                interFrameDelayMs = settings.interFrameDelayMs,
-                            ) { index, target ->
-                                captureProgress = index.toFloat() / settings.frameCount
-                                cam.captureFrame(target)?.let {
-                                    BurstSession.Frame(
-                                        gray = it.gray,
-                                        width = it.width,
-                                        height = it.height,
+                        when (mode) {
+                            CaptureMode.Photo -> {
+                                // One frame, saved immediately: there is nothing
+                                // to rank against, so a review step would be noise.
+                                capturing = true
+                                scope.launch {
+                                    val batchId = MediaNaming.batchDirectoryName(
+                                        System.currentTimeMillis(),
+                                        0,
                                     )
+                                    val target = java.io.File(context.cacheDir, "$batchId.jpg")
+                                    val frame = withContext(Dispatchers.IO) { cam.captureFrame(target) }
+                                    val saved = if (frame != null) {
+                                        withContext(Dispatchers.IO) {
+                                            mediaStore.save(
+                                                source = target,
+                                                displayName = MediaNaming.savedFileName(batchId, 0),
+                                            )
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                    withContext(Dispatchers.IO) { target.delete() }
+                                    capturing = false
+                                    Toast.makeText(
+                                        context,
+                                        if (saved) "Saved" else "Photo failed",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                 }
                             }
-                            captureProgress = null
-                            capturing = false
-                            if (outcome.isUsable) onBurstComplete(outcome)
+
+                            CaptureMode.Burst -> {
+                                capturing = true
+                                captureProgress = 0f
+                                scope.launch {
+                                    val session = BurstSession(
+                                        cacheDir = context.cacheDir,
+                                        settings = settings,
+                                        frameReader = { file -> FrameReader.readGray(file) },
+                                    )
+                                    val outcome = session.run(
+                                        frameCount = settings.frameCount,
+                                        interFrameDelayMs = settings.interFrameDelayMs,
+                                    ) { index, target ->
+                                        captureProgress = index.toFloat() / settings.frameCount
+                                        cam.captureFrame(target)?.let {
+                                            BurstSession.Frame(
+                                                gray = it.gray,
+                                                width = it.width,
+                                                height = it.height,
+                                            )
+                                        }
+                                    }
+                                    captureProgress = null
+                                    capturing = false
+                                    if (outcome.isUsable) onBurstComplete(outcome)
+                                }
+                            }
                         }
                     },
                     enabled = controller != null && !cameraMissing && !capturing,
-                    progress = if (capturing) captureProgress else null,
+                    progress = if (capturing && mode == CaptureMode.Burst) captureProgress else null,
                 )
 
                 CircleIconButton(
@@ -277,7 +363,11 @@ fun CameraScreen(
             if (capturing) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Capturing ${settings.frameCount} frames",
+                    text = if (mode == CaptureMode.Burst) {
+                        "Capturing ${settings.frameCount} frames"
+                    } else {
+                        "Saving photo"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = BurstColors.Accent,
                 )
