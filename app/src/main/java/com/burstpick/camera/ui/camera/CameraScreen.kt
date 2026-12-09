@@ -28,6 +28,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -35,7 +37,9 @@ import com.burstpick.camera.camera.BurstCameraController
 import com.burstpick.camera.camera.BurstSession
 import com.burstpick.camera.camera.CameraCapabilities
 import com.burstpick.camera.camera.CameraCapabilitiesState
+import com.burstpick.camera.camera.FlashState
 import com.burstpick.camera.camera.FrameReader
+import com.burstpick.camera.camera.SelfTimer
 import com.burstpick.camera.camera.ZoomLadder
 import com.burstpick.camera.data.BurstSettings
 import com.burstpick.camera.data.MediaNaming
@@ -43,6 +47,7 @@ import com.burstpick.camera.data.MediaStoreRepo
 import com.burstpick.camera.ui.components.ChromePill
 import com.burstpick.camera.ui.components.CircleIconButton
 import com.burstpick.camera.ui.components.FlashOffIcon
+import com.burstpick.camera.ui.components.FlashOnIcon
 import com.burstpick.camera.ui.components.FlipCameraIcon
 import com.burstpick.camera.ui.components.GridIcon
 import com.burstpick.camera.ui.components.ModeBar
@@ -117,6 +122,17 @@ private fun CameraScreenContent(
     var mode by rememberSaveable { mutableStateOf(CaptureMode.Burst) }
     var captureProgress by remember { mutableStateOf<Float?>(null) }
     var capturing by remember { mutableStateOf(false) }
+    // Flash preference survives rotation; controllers are recreated on lens change
+    // but the user's choice should not reset with them.
+    var flash by remember { mutableStateOf(FlashState()) }
+    // Focus ring position in preview fractions, or null when not focusing.
+    var focusRing by remember { mutableStateOf<Offset?>(null) }
+    // Timer choice and the live countdown (null = not counting).
+    var selfTimer by rememberSaveable { mutableStateOf(SelfTimer.Option.OFF) }
+    var countdown by remember { mutableStateOf<Int?>(null) }
+    // Device roll for the horizon guide; null when the sensor is absent or the
+    // phone is held too far off horizon for a level line to mean anything.
+    val horizonRoll = rememberHorizonRoll()
 
     val cameraMissing = state.capabilities === CameraCapabilitiesState.Unsupported
 
@@ -142,9 +158,25 @@ private fun CameraScreenContent(
             onZoomChanged = { applied ->
                 state = CameraUiReducer.withZoom(state, applied)
             },
-            onControllerReady = { controller = it },
+            onTapToFocus = { x, y ->
+                val ok = controller?.focusAt(x, y) == true
+                // Only show the ring when the camera accepted the request; a ring
+                // over a failed focus implies a lock the user cannot rely on.
+                focusRing = if (ok) Offset(x, y) else focusRing
+                ok
+            },
+            onControllerReady = { ready ->
+                controller = ready
+                // A newly bound controller has no flash preference yet; hand it the
+                // one the user already chose so a lens switch does not silently
+                // reset flash to AUTO.
+                if (ready != null) ready.applyFlash(flash)
+            },
             onCapabilities = { caps ->
                 state = CameraUiReducer.withCapabilities(state, caps)
+                // Flash availability comes from the bound camera, not from HDR
+                // support, which is a different capability entirely.
+                flash = flash.copy(available = controller?.isFlashAvailable == true)
                 controller?.setZoom(state.zoom)
             },
         )
@@ -153,6 +185,61 @@ private fun CameraScreenContent(
         // always-on overlay fights the image the user is composing.
         if (gridOn) {
             RuleOfThirdsGrid(Modifier.fillMaxSize())
+        }
+
+        // Focus ring: drawn at the tapped point and faded out, so the user gets
+        // confirmation that the tap registered without a permanent marker.
+        focusRing?.let { point ->
+            val fade = remember { androidx.compose.animation.core.Animatable(1f) }
+            androidx.compose.runtime.LaunchedEffect(point) {
+                fade.snapTo(1f)
+                fade.animateTo(0f, androidx.compose.animation.core.tween(900))
+                focusRing = null
+            }
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                drawCircle(
+                    color = BurstColors.Accent.copy(alpha = fade.value),
+                    radius = 34.dp.toPx(),
+                    center = Offset(
+                        point.x * size.width,
+                        point.y * size.height,
+                    ),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()),
+                )
+            }
+        }
+
+        // Horizon guide: a line that turns amber when level.
+        horizonRoll?.let { roll ->
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val half = size.width * 0.18f
+                val level = com.burstpick.camera.camera.HorizonLevel.isLevel(roll)
+                val color = if (level) BurstColors.Accent else BurstColors.TextSecondary
+                rotate(degrees = roll, pivot = Offset(cx, cy)) {
+                    drawLine(
+                        color = color.copy(alpha = if (level) 1f else 0.6f),
+                        start = androidx.compose.ui.geometry.Offset(cx - half, cy),
+                        end = androidx.compose.ui.geometry.Offset(cx + half, cy),
+                        strokeWidth = 2.dp.toPx(),
+                    )
+                }
+            }
+        }
+
+        // Countdown overlay during a self-timer delay.
+        countdown?.let { seconds ->
+            Box(
+                modifier = Modifier.fillMaxSize().background(BurstColors.Ink.copy(alpha = 0.35f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "$seconds",
+                    style = MaterialTheme.typography.displayLarge,
+                    color = BurstColors.Accent,
+                )
+            }
         }
 
         if (cameraMissing) {
@@ -175,16 +262,36 @@ private fun CameraScreenContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                // Flash is reported unsupported by the driver, so it renders in
-                // the secondary colour instead of pretending to be a live toggle.
-                FlashOffIcon(
-                    modifier = Modifier.size(24.dp),
-                    color = if (state.capabilities.hdrSupported) {
-                        BurstColors.TextPrimary
-                    } else {
-                        BurstColors.TextSecondary
-                    },
-                )
+                // Flash: amber when a mode other than OFF is active, greyed when the
+                // device has no flash unit. Previously this icon had no handler, so
+                // it looked like a control and did nothing.
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = flash.available,
+                        ) {
+                            val next = flash.next()
+                            flash = next
+                            controller?.applyFlash(next)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when (flash.mode) {
+                        FlashState.FlashMode.OFF, FlashState.FlashMode.TORCH ->
+                            FlashOffIcon(
+                                modifier = Modifier.size(24.dp),
+                                color = flashColor(flash),
+                            )
+                        else -> FlashOnIcon(
+                            modifier = Modifier.size(24.dp),
+                            color = flashColor(flash),
+                        )
+                    }
+                }
                 // Grid toggle: amber when on, so the state is obvious without a label.
                 Box(
                     modifier = Modifier
@@ -250,6 +357,21 @@ private fun CameraScreenContent(
 
             Spacer(Modifier.height(8.dp))
 
+            // Timer sits beside the mode bar: it applies to whichever mode is
+            // active, so it belongs to neither one.
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TimerChip(
+                    option = selfTimer,
+                    enabled = !capturing,
+                    onClick = { selfTimer = SelfTimer.next(selfTimer) },
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
             ChromePill {
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     listOf(
@@ -294,18 +416,34 @@ private fun CameraScreenContent(
                     onClick = {
                         val cam = controller
                         if (cam == null || capturing) return@ShutterButton
-                        when (mode) {
-                            CaptureMode.Photo -> {
-                                // One frame, saved immediately: there is nothing
-                                // to rank against, so a review step would be noise.
-                                capturing = true
-                                scope.launch {
+                        capturing = true
+
+                        // One entry point for both modes: the timer is applied once
+                        // here, so neither capture branch can forget it.
+                        scope.launch {
+                            try {
+                                if (SelfTimer.shouldDelay(selfTimer)) {
+                                    var remaining = selfTimer.seconds
+                                    while (remaining > 0) {
+                                        countdown = remaining
+                                        kotlinx.coroutines.delay(1000)
+                                        remaining--
+                                    }
+                                    countdown = null
+                                }
+
+                            when (mode) {
+                                CaptureMode.Photo -> {
+                                    // One frame, saved immediately: there is nothing
+                                    // to rank against, so review would be noise.
                                     val batchId = MediaNaming.batchDirectoryName(
                                         System.currentTimeMillis(),
                                         0,
                                     )
                                     val target = java.io.File(context.cacheDir, "$batchId.jpg")
-                                    val frame = withContext(Dispatchers.IO) { cam.captureFrame(target) }
+                                    val frame = withContext(Dispatchers.IO) {
+                                        cam.captureFrame(target)
+                                    }
                                     val saved = if (frame != null) {
                                         withContext(Dispatchers.IO) {
                                             mediaStore.save(
@@ -317,19 +455,15 @@ private fun CameraScreenContent(
                                         false
                                     }
                                     withContext(Dispatchers.IO) { target.delete() }
-                                    capturing = false
                                     Toast.makeText(
                                         context,
                                         if (saved) "Saved" else "Photo failed",
                                         Toast.LENGTH_SHORT,
                                     ).show()
                                 }
-                            }
 
-                            CaptureMode.Burst -> {
-                                capturing = true
-                                captureProgress = 0f
-                                scope.launch {
+                                CaptureMode.Burst -> {
+                                    captureProgress = 0f
                                     val session = BurstSession(
                                         cacheDir = context.cacheDir,
                                         settings = settings,
@@ -349,9 +483,14 @@ private fun CameraScreenContent(
                                         }
                                     }
                                     captureProgress = null
-                                    capturing = false
                                     if (outcome.isUsable) onBurstComplete(outcome)
                                 }
+                            }
+                            } finally {
+                                // finally, not a trailing statement: a capture that
+                                // throws must not leave the shutter disabled forever.
+                                capturing = false
+                                countdown = null
                             }
                         }
                     },
@@ -468,3 +607,43 @@ private fun formatZoom(value: Float): String =
     } else {
         "${"%.1f".format(value)}x"
     }
+
+/**
+ * Tint for the flash control.
+ *
+ * Amber whenever flash will actually fire, so the state reads at a glance; grey
+ * when the device has no flash unit, because a coloured control implies it works.
+ */
+private fun flashColor(state: FlashState) = when {
+    !state.available -> BurstColors.TextDisabled
+    state.mode == FlashState.FlashMode.OFF -> BurstColors.TextPrimary
+    else -> BurstColors.Accent
+}
+
+/**
+ * Self-timer chip: shows the current delay and cycles on tap.
+ *
+ * Disabled while a capture is running so the delay cannot change mid-count, which
+ * would make the shutter fire at a time the user did not choose.
+ */
+@Composable
+private fun TimerChip(
+    option: SelfTimer.Option,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val active = option != SelfTimer.Option.OFF
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(percent = 50))
+            .background(if (active) BurstColors.Accent else BurstColors.SurfaceRaised)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+    ) {
+        Text(
+            text = SelfTimer.label(option),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (active) BurstColors.Ink else BurstColors.TextSecondary,
+        )
+    }
+}

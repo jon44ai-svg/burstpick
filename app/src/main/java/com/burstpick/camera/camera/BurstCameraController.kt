@@ -3,6 +3,7 @@ package com.burstpick.camera.camera
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
@@ -58,6 +59,9 @@ class BurstCameraController(private val context: Context) {
 
     /** Lens currently bound; null until the first bind resolves it. */
     private var boundLens: ZoomLadder.LensCategory? = null
+
+    /** Current flash preference, read whenever a capture use case is built. */
+    private var flashState: FlashState = FlashState()
 
     /** Serialises rebinds so a fast pinch cannot interleave two bindToLifecycle calls. */
     private val rebindMutex = kotlinx.coroutines.sync.Mutex()
@@ -127,6 +131,7 @@ class BurstCameraController(private val context: Context) {
         // Retained so a later zoom step can rebind without the caller re-supplying
         // the lifecycle owner and surface.
         bindArgs = BindArgs(lifecycleOwner, previewView, lensFacing, ratio, resolution)
+        previewViewRef = previewView
         boundLens = null
         return resolveCapabilities(result, lensFacing)
     }
@@ -167,8 +172,82 @@ class BurstCameraController(private val context: Context) {
         return ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setResolutionSelector(resolutionSelector)
+            .setFlashMode(flashModeFor(flashState))
             .build()
     }
+
+    /**
+     * Applies the flash state to the capture use case.
+     *
+     * `FLASH_MODE_TORCH` is deliberately never set here: torch is driven through
+     * `CameraControl.enableTorch` so it can stay on between captures, while
+     * `ImageCapture`'s flash mode governs a single shot. Passing TORCH to a capture
+     * use case is rejected by some devices.
+     */
+    private fun flashModeFor(state: FlashState): Int = when (state.captureMode()) {
+        FlashState.FlashMode.OFF -> ImageCapture.FLASH_MODE_OFF
+        FlashState.FlashMode.AUTO -> ImageCapture.FLASH_MODE_AUTO
+        FlashState.FlashMode.ON, FlashState.FlashMode.TORCH -> ImageCapture.FLASH_MODE_ON
+    }
+
+    /**
+     * Updates flash and torch on the live binding.
+     *
+     * Torch is the only one that needs the camera control; the capture flash mode
+     * is read when the next ImageCapture is built, which the rebind path does.
+     */
+    fun applyFlash(state: FlashState) {
+        flashState = state
+        runCatching { camera?.cameraControl?.enableTorch(state.torchOn) }
+        imageCapture?.flashMode = flashModeFor(state)
+    }
+
+    /** Whether the bound camera actually has a flash unit. */
+    private var flashAvailable: Boolean = false
+
+    /** Exposed for the UI: a dead flash control must render as unavailable. */
+    val isFlashAvailable: Boolean get() = flashAvailable
+
+    /**
+     * Focuses and meters at a point on the preview.
+     *
+     * @param xFraction horizontal position, 0..1 across the preview
+     * @param yFraction vertical position, 0..1 down the preview
+     * @return true when the request was accepted by the camera
+     *
+     * The point is expressed as a fraction rather than pixels so the caller does
+     * not need to know the preview size or its letterboxing.
+     */
+    fun focusAt(xFraction: Float, yFraction: Float): Boolean {
+        val control = camera?.cameraControl ?: return false
+        val view = previewViewRef ?: return false
+        val factory = view.meteringPointFactory
+        // The factory works in the preview View's pixel space, so the fractions are
+        // scaled by the View's own dimensions rather than the factory's.
+        val width = view.width.toFloat().coerceAtLeast(1f)
+        val height = view.height.toFloat().coerceAtLeast(1f)
+        val point = factory.createPoint(
+            xFraction.coerceIn(0f, 1f) * width,
+            yFraction.coerceIn(0f, 1f) * height,
+        )
+        val action = FocusMeteringAction.Builder(
+            point,
+            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
+        )
+            // Give up rather than leaving the camera hunting forever on a blank wall.
+            .setAutoCancelDuration(FOCUS_AUTO_CANCEL_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        // startFocusAndMetering returns a ListenableFuture; submission itself is
+        // synchronous and only throws when the camera cannot accept a request, so
+        // the return value reports "the request was made", not "focus succeeded".
+        return runCatching { control.startFocusAndMetering(action) }.isSuccess
+    }
+
+    /** Preview surface, retained so tap-to-focus can build a metering point. */
+    private var previewViewRef: PreviewView? = null
+
+    /** Seconds before a focus lock releases on its own. */
+    private val FOCUS_AUTO_CANCEL_SECONDS = 5L
 
     /** Best-effort target size from the requested preset. */
     private fun targetSizeFor(
@@ -334,6 +413,10 @@ class BurstCameraController(private val context: Context) {
         _minZoom = minOf(min, max)
         _maxZoom = maxOf(min, max)
         _zoom.value = _zoom.value.coerceIn(_minZoom, _maxZoom)
+        // A camera with no flash unit must not offer one: cycling a dead icon
+        // implies the flash fired.
+        flashAvailable = bound.cameraInfo.hasFlashUnit()
+        flashState = flashState.copy(available = flashAvailable)
         val lenses = resolveAvailableLenses(bound, lensFacing)
         lensIds = lenses.associate { (id, category) -> category to id }
         return CameraCapabilitiesState(
