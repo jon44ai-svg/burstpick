@@ -38,6 +38,7 @@ import com.burstpick.camera.camera.CameraCapabilities
 import com.burstpick.camera.camera.CameraCapabilitiesState
 import com.burstpick.camera.camera.FlashState
 import com.burstpick.camera.camera.FrameReader
+import com.burstpick.camera.camera.SelfTimer
 import com.burstpick.camera.camera.ZoomLadder
 import com.burstpick.camera.data.BurstSettings
 import com.burstpick.camera.data.MediaNaming
@@ -125,6 +126,9 @@ private fun CameraScreenContent(
     var flash by remember { mutableStateOf(FlashState()) }
     // Focus ring position in preview fractions, or null when not focusing.
     var focusRing by remember { mutableStateOf<Offset?>(null) }
+    // Timer choice and the live countdown (null = not counting).
+    var selfTimer by rememberSaveable { mutableStateOf(SelfTimer.Option.OFF) }
+    var countdown by remember { mutableStateOf<Int?>(null) }
 
     val cameraMissing = state.capabilities === CameraCapabilitiesState.Unsupported
 
@@ -197,6 +201,20 @@ private fun CameraScreenContent(
                         point.y * size.height,
                     ),
                     style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()),
+                )
+            }
+        }
+
+        // Countdown overlay during a self-timer delay.
+        countdown?.let { seconds ->
+            Box(
+                modifier = Modifier.fillMaxSize().background(BurstColors.Ink.copy(alpha = 0.35f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "$seconds",
+                    style = MaterialTheme.typography.displayLarge,
+                    color = BurstColors.Accent,
                 )
             }
         }
@@ -316,6 +334,21 @@ private fun CameraScreenContent(
 
             Spacer(Modifier.height(8.dp))
 
+            // Timer sits beside the mode bar: it applies to whichever mode is
+            // active, so it belongs to neither one.
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TimerChip(
+                    option = selfTimer,
+                    enabled = !capturing,
+                    onClick = { selfTimer = SelfTimer.next(selfTimer) },
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
             ChromePill {
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     listOf(
@@ -360,18 +393,34 @@ private fun CameraScreenContent(
                     onClick = {
                         val cam = controller
                         if (cam == null || capturing) return@ShutterButton
-                        when (mode) {
-                            CaptureMode.Photo -> {
-                                // One frame, saved immediately: there is nothing
-                                // to rank against, so a review step would be noise.
-                                capturing = true
-                                scope.launch {
+                        capturing = true
+
+                        // One entry point for both modes: the timer is applied once
+                        // here, so neither capture branch can forget it.
+                        scope.launch {
+                            try {
+                                if (SelfTimer.shouldDelay(selfTimer)) {
+                                    var remaining = selfTimer.seconds
+                                    while (remaining > 0) {
+                                        countdown = remaining
+                                        kotlinx.coroutines.delay(1000)
+                                        remaining--
+                                    }
+                                    countdown = null
+                                }
+
+                            when (mode) {
+                                CaptureMode.Photo -> {
+                                    // One frame, saved immediately: there is nothing
+                                    // to rank against, so review would be noise.
                                     val batchId = MediaNaming.batchDirectoryName(
                                         System.currentTimeMillis(),
                                         0,
                                     )
                                     val target = java.io.File(context.cacheDir, "$batchId.jpg")
-                                    val frame = withContext(Dispatchers.IO) { cam.captureFrame(target) }
+                                    val frame = withContext(Dispatchers.IO) {
+                                        cam.captureFrame(target)
+                                    }
                                     val saved = if (frame != null) {
                                         withContext(Dispatchers.IO) {
                                             mediaStore.save(
@@ -383,19 +432,15 @@ private fun CameraScreenContent(
                                         false
                                     }
                                     withContext(Dispatchers.IO) { target.delete() }
-                                    capturing = false
                                     Toast.makeText(
                                         context,
                                         if (saved) "Saved" else "Photo failed",
                                         Toast.LENGTH_SHORT,
                                     ).show()
                                 }
-                            }
 
-                            CaptureMode.Burst -> {
-                                capturing = true
-                                captureProgress = 0f
-                                scope.launch {
+                                CaptureMode.Burst -> {
+                                    captureProgress = 0f
                                     val session = BurstSession(
                                         cacheDir = context.cacheDir,
                                         settings = settings,
@@ -415,9 +460,14 @@ private fun CameraScreenContent(
                                         }
                                     }
                                     captureProgress = null
-                                    capturing = false
                                     if (outcome.isUsable) onBurstComplete(outcome)
                                 }
+                            }
+                            } finally {
+                                // finally, not a trailing statement: a capture that
+                                // throws must not leave the shutter disabled forever.
+                                capturing = false
+                                countdown = null
                             }
                         }
                     },
@@ -545,4 +595,32 @@ private fun flashColor(state: FlashState) = when {
     !state.available -> BurstColors.TextDisabled
     state.mode == FlashState.FlashMode.OFF -> BurstColors.TextPrimary
     else -> BurstColors.Accent
+}
+
+/**
+ * Self-timer chip: shows the current delay and cycles on tap.
+ *
+ * Disabled while a capture is running so the delay cannot change mid-count, which
+ * would make the shutter fire at a time the user did not choose.
+ */
+@Composable
+private fun TimerChip(
+    option: SelfTimer.Option,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val active = option != SelfTimer.Option.OFF
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(percent = 50))
+            .background(if (active) BurstColors.Accent else BurstColors.SurfaceRaised)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+    ) {
+        Text(
+            text = SelfTimer.label(option),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (active) BurstColors.Ink else BurstColors.TextSecondary,
+        )
+    }
 }
