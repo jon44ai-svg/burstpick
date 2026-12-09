@@ -75,8 +75,23 @@ jobs:
 
       # Split so a lint failure is distinguishable from a test failure in the
       # checks UI, even though `mise run ci` chains all three.
+      # `pipefail` keeps Gradle's exit code through the tee, and the output is
+      # captured so a failure can be diagnosed from the job summary without
+      # needing log access (the GitHub logs API is unauthenticated-hostile).
       - name: Lint
-        run: mise run lint
+        run: |
+          set -euo pipefail
+          mise run lint 2>&1 | tee lint-console.log
+
+      - name: Show lint diagnostics on failure
+        if: failure()
+        run: |
+          echo "::group::lint-results-debug.txt"
+          cat app/build/reports/lint-results-debug.txt || echo "(no text report was produced)"
+          echo "::endgroup::"
+          echo "::group::last 80 lines of console output"
+          tail -80 lint-console.log || true
+          echo "::endgroup::"
 
       - name: Unit tests
         run: mise run test
