@@ -84,11 +84,42 @@ that could not be validated without a device. Pinch was implemented with
 logic stayed in the controller where it is unit-testable.
 
 The separate finding that made this cheap: **lens selection never needed
-`camera-compose` at all.** `CameraSelector.Builder.setLensCategory` is in
-`camera-core`, already a dependency. So the migration would only have bought the
-gesture plumbing, not the lens switching, which was the larger half of the work.
+`camera-compose` at all.** So the migration would only have bought the gesture
+plumbing, not the lens switching, which was the larger half of the work.
 Tap-to-focus (M10) remains open and will use `CameraControl.startFocusAndMetering`
 directly rather than adopting `camera-compose` for one feature.
+
+### D1a. Correction: `setLensCategory` is not usable from an app
+
+The section above originally claimed lens selection was first-party
+`CameraSelector.Builder.setLensCategory`. **That was wrong**, and CI caught it:
+
+```
+Builder.setLensCategory can only be called from within the same library group
+```
+
+Decompiling `camera-core-1.7.0.aar` shows the method is annotated
+`@RestrictTo(LIBRARY_GROUP)` — it exists and is public in the bytecode sense, but
+AndroidX lint forbids an app module from calling it. `javap` listing a method does
+**not** mean the method is supported API; the annotation has to be read too. That
+was the mistake, made twice: first believing raw camera2 interop was required,
+then believing a library-only method was public.
+
+The supported path, verified the same way (`javap -v`, annotation inspected, no
+`@RestrictTo`):
+
+- `CameraSelector.Builder.setPhysicalCameraId(String)` — public
+- `Camera2CameraInfo.from(cameraInfo).cameraId` — public
+- `CameraManager.getCameraCharacteristics(id).physicalCameraIds` — platform API
+- `CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS` — platform API
+
+So a lens is identified by **its own focal length**, not by a vendor category
+label. `LensResolution.classify` picks the main sensor as the focal length nearest
+the median, and everything shorter is ultra-wide, longer is telephoto.
+
+**Rule this establishes for the rest of the plan:** before writing third-party code
+against an AndroidX API, check the `@RestrictTo` annotation, not just the method
+signature.
 
 ### D2. Zoom is delta-based through one clamp point
 
