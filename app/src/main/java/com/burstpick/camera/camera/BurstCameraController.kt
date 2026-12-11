@@ -208,6 +208,31 @@ class BurstCameraController(private val context: Context) {
     /** Exposed for the UI: a dead flash control must render as unavailable. */
     val isFlashAvailable: Boolean get() = flashAvailable
 
+    /** The device's exposure compensation range in stops. */
+    fun exposureRangeStops(): ClosedFloatingPointRange<Float> {
+        val state = camera?.cameraInfo?.exposureState ?: return 0f..0f
+        val per = state.exposureCompensationStep.toFloat()
+        // A zero step means compensation is not actually adjustable; reporting a
+        // range here would let the UI offer a slider that does nothing.
+        if (per <= 0f) return 0f..0f
+        val range = state.exposureCompensationRange
+        return (range.lower * per)..(range.upper * per)
+    }
+
+    /**
+     * Applies an exposure offset in EV stops.
+     *
+     * The index is computed against the device's own range rather than a fixed
+     * one: a device that only offers ±1 EV must clamp to ±1, not silently ignore
+     * the extra stops.
+     */
+    fun applyExposureStops(stops: Float) {
+        val control = camera?.cameraControl ?: return
+        val range = exposureRangeStops()
+        val index = ExposureControl.indexFor(stops, range)
+        runCatching { control.setExposureCompensationIndex(index) }
+    }
+
     /**
      * Focuses and meters at a point on the preview.
      *
