@@ -140,7 +140,16 @@ fun BurstPickApp(modifier: Modifier = Modifier) {
                     if (canReadPhotos) {
                         GalleryScreen(
                             items = galleryItems,
-                            onOpen = { /* full-screen viewer is the next increment */ },
+                            // Tapping a tile shares it: the in-app roll is a
+                            // camera roll, and getting a frame out is the action
+                            // people reach for first.
+                            onOpen = { item ->
+                                com.burstpick.camera.ui.gallery.shareFrame(
+                                    context,
+                                    item.id,
+                                    "",
+                                )
+                            },
                             modifier = Modifier.weight(1f),
                         )
                     } else {
