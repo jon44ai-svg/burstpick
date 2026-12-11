@@ -12,6 +12,14 @@ untagged. See `docs/INSTALLING.md` for which build to install.
 
 ### Added
 
+- **The gallery shows only BurstPick's own photos.** It previously listed every
+  image on the device — the user's holiday snaps mixed in with their burst
+  frames. The in-app roll is now scoped to `Pictures/BurstPick`, with an "All
+  photos" action that opens the system gallery for everything else.
+- **Finished bursts survive their cache.** Saving deleted `cacheDir/batch_*`
+  immediately, which lost the ranking with it, so a burst could never be
+  re-opened. A durable record (ranked indices, best frame, kept frames, saved
+  names) is now written to app storage, retaining the last 50.
 - **Working flash.** The icon was inert — no handler, no `FLASH_MODE`. It now
   cycles off / auto / on / torch, with torch driven separately so it can stay on
   between shots. Devices with no flash unit show it greyed and non-clickable.

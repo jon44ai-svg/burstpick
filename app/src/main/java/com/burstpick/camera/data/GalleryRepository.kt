@@ -32,8 +32,11 @@ class GalleryRepository(private val contentResolver: ContentResolver) {
         contentResolver.query(
             collection,
             projection,
-            null,
-            null,
+            // Restricted to this app's own directory. A null selection here listed
+            // every photo on the device, which is the system gallery's job, not an
+            // in-app camera roll's.
+            AppRoll.selection(),
+            arrayOf(AppRoll.selectionArg()),
             "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC",
         )?.use { cursor ->
             if (cursor.moveToPosition(offset.coerceAtLeast(0))) {

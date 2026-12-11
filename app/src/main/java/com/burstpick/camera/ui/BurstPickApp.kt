@@ -28,6 +28,7 @@ import com.burstpick.camera.data.BurstSettings
 import com.burstpick.camera.data.BurstSettingsCodec
 import com.burstpick.camera.data.GalleryRepository
 import com.burstpick.camera.data.MediaOrdering
+import com.burstpick.camera.data.BurstRecord
 import com.burstpick.camera.data.MediaStoreRepo
 import com.burstpick.camera.data.SavePlan
 import com.burstpick.camera.navigation.Destination
@@ -70,6 +71,14 @@ fun BurstPickApp(modifier: Modifier = Modifier) {
 
     val galleryRepo = remember { GalleryRepository(context.contentResolver) }
     val mediaStore = remember { MediaStoreRepo(context.contentResolver) }
+    // App-private storage, not cache: the archive is the only thing left pointing
+    // at a burst's ranking once its frames have been copied out and the cache
+    // directory is deleted.
+    val archiveStore = remember {
+        com.burstpick.camera.data.BurstArchiveStore(
+            java.io.File(context.filesDir, "bursts/index.json"),
+        )
+    }
 
     suspend fun refreshGallery() {
         galleryItems = withContext(Dispatchers.IO) { galleryRepo.queryPage(limit = 60, offset = 0) }
@@ -117,7 +126,17 @@ fun BurstPickApp(modifier: Modifier = Modifier) {
                     if (canReadPhotos) refreshGallery() else requestPhotos()
                 }
                 Column {
-                    SimpleTopBar(title = "Gallery", onBack = { current = Destination.Camera })
+                    SimpleTopBar(
+                        title = "BurstPick",
+                        onBack = { current = Destination.Camera },
+                        // The in-app roll shows only this app's frames, so the route
+                        // to everything else must be explicit rather than implied.
+                        trailing = {
+                            TextButton(onClick = { openSystemGallery(context) }) {
+                                Text("All photos", color = BurstColors.Accent)
+                            }
+                        },
+                    )
                     if (canReadPhotos) {
                         GalleryScreen(
                             items = galleryItems,
@@ -175,6 +194,17 @@ fun BurstPickApp(modifier: Modifier = Modifier) {
                         batchId = activeBatchId,
                     )
                     val targetDir = activeBatchDir
+                    // Snapshot the ranking before the review state is cleared: the
+                    // archive is what makes the burst reachable after its cache is
+                    // deleted.
+                    val record = BurstRecord(
+                        batchId = activeBatchId,
+                        createdAt = System.currentTimeMillis(),
+                        rankedFrameIndices = review.frames.map { it.score.frameIndex },
+                        bestFrameIndex = review.bestFrameIndex,
+                        keptFrameIndices = kept.map { it.score.frameIndex },
+                        savedDisplayNames = plan.writes.map { it.displayName },
+                    )
                     scope.launch {
                         val saved = withContext(Dispatchers.IO) { mediaStore.saveAll(plan.writes) }
                         // Clear the cache only when every write succeeded; a
@@ -188,6 +218,11 @@ fun BurstPickApp(modifier: Modifier = Modifier) {
                                 "Saved $saved of ${plan.writes.size} — frames kept",
                                 Toast.LENGTH_LONG,
                             ).show()
+                        }
+                        // Recorded even on a partial save: the frames that did land
+                        // are in the gallery and their ranking should not be lost.
+                        if (saved > 0) {
+                            withContext(Dispatchers.IO) { archiveStore.add(record) }
                         }
                         review = ReviewState.from(emptyList())
                         focusedReviewIndex = null
@@ -238,7 +273,11 @@ private fun GalleryNeedsAccess(onRequest: () -> Unit, modifier: Modifier = Modif
 
 /** Minimal back header for secondary screens. */
 @Composable
-private fun SimpleTopBar(title: String, onBack: () -> Unit) {
+private fun SimpleTopBar(
+    title: String,
+    onBack: () -> Unit,
+    trailing: (@Composable () -> Unit)? = null,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -256,5 +295,23 @@ private fun SimpleTopBar(title: String, onBack: () -> Unit) {
             color = BurstColors.TextPrimary,
             modifier = Modifier.padding(end = 12.dp),
         )
+        trailing?.invoke()
     }
+}
+
+/**
+ * Opens the device's own gallery app.
+ *
+ * The in-app roll is deliberately scoped to BurstPick's directory, so this is the
+ * only route to the rest of the user's photos. `ACTION_VIEW` on the MediaStore
+ * collection lets the system pick whichever gallery app the user prefers, rather
+ * than this app trying to be one.
+ */
+private fun openSystemGallery(context: android.content.Context) {
+    val intent = android.content.Intent(
+        android.content.Intent.ACTION_VIEW,
+        android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    // A device with no gallery app must not crash the camera.
+    runCatching { context.startActivity(intent) }
 }
