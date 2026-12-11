@@ -28,6 +28,7 @@ import com.burstpick.camera.data.BurstSettings
 import com.burstpick.camera.data.BurstSettingsCodec
 import com.burstpick.camera.data.GalleryRepository
 import com.burstpick.camera.data.MediaOrdering
+import com.burstpick.camera.data.BurstRecord
 import com.burstpick.camera.data.MediaStoreRepo
 import com.burstpick.camera.data.SavePlan
 import com.burstpick.camera.navigation.Destination
@@ -70,6 +71,14 @@ fun BurstPickApp(modifier: Modifier = Modifier) {
 
     val galleryRepo = remember { GalleryRepository(context.contentResolver) }
     val mediaStore = remember { MediaStoreRepo(context.contentResolver) }
+    // App-private storage, not cache: the archive is the only thing left pointing
+    // at a burst's ranking once its frames have been copied out and the cache
+    // directory is deleted.
+    val archiveStore = remember {
+        com.burstpick.camera.data.BurstArchiveStore(
+            java.io.File(context.filesDir, "bursts/index.json"),
+        )
+    }
 
     suspend fun refreshGallery() {
         galleryItems = withContext(Dispatchers.IO) { galleryRepo.queryPage(limit = 60, offset = 0) }
@@ -175,6 +184,17 @@ fun BurstPickApp(modifier: Modifier = Modifier) {
                         batchId = activeBatchId,
                     )
                     val targetDir = activeBatchDir
+                    // Snapshot the ranking before the review state is cleared: the
+                    // archive is what makes the burst reachable after its cache is
+                    // deleted.
+                    val record = BurstRecord(
+                        batchId = activeBatchId,
+                        createdAt = System.currentTimeMillis(),
+                        rankedFrameIndices = review.frames.map { it.score.frameIndex },
+                        bestFrameIndex = review.bestFrameIndex,
+                        keptFrameIndices = kept.map { it.score.frameIndex },
+                        savedDisplayNames = plan.writes.map { it.displayName },
+                    )
                     scope.launch {
                         val saved = withContext(Dispatchers.IO) { mediaStore.saveAll(plan.writes) }
                         // Clear the cache only when every write succeeded; a
@@ -188,6 +208,11 @@ fun BurstPickApp(modifier: Modifier = Modifier) {
                                 "Saved $saved of ${plan.writes.size} — frames kept",
                                 Toast.LENGTH_LONG,
                             ).show()
+                        }
+                        // Recorded even on a partial save: the frames that did land
+                        // are in the gallery and their ranking should not be lost.
+                        if (saved > 0) {
+                            withContext(Dispatchers.IO) { archiveStore.add(record) }
                         }
                         review = ReviewState.from(emptyList())
                         focusedReviewIndex = null
