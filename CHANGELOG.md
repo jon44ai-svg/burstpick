@@ -12,6 +12,8 @@ untagged. See `docs/INSTALLING.md` for which build to install.
 
 ### Added
 
+- **Sharing.** Tapping a frame in the gallery opens the system share sheet.
+  Previously photos could be saved and never leave the app.
 - **Exposure compensation.** An EV chip steps a third of a stop through the
   device's own range, shown only where compensation is actually adjustable.
 - **Geotagging policy** separating permission from consent, with 0,0 rejected as
