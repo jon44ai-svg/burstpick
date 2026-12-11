@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,12 +30,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.burstpick.camera.camera.BurstCameraController
 import com.burstpick.camera.camera.BurstSession
+import com.burstpick.camera.camera.CaptureFeedback
 import com.burstpick.camera.camera.CameraCapabilities
 import com.burstpick.camera.camera.CameraCapabilitiesState
 import com.burstpick.camera.camera.FlashState
@@ -133,6 +136,11 @@ private fun CameraScreenContent(
     // Device roll for the horizon guide; null when the sensor is absent or the
     // phone is held too far off horizon for a level line to mean anything.
     val horizonRoll = rememberHorizonRoll()
+    // Bumped on each accepted press to drive the shutter pulse.
+    var pressCount by remember { mutableIntStateOf(0) }
+    // Screen fill light for a front camera with no flash unit.
+    var screenFlashOn by remember { mutableStateOf(false) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
 
     val cameraMissing = state.capabilities === CameraCapabilitiesState.Unsupported
 
@@ -226,6 +234,11 @@ private fun CameraScreenContent(
                     )
                 }
             }
+        }
+
+        // Screen fill light for a front camera with no hardware flash.
+        if (screenFlashOn) {
+            Box(Modifier.fillMaxSize().background(Color.White))
         }
 
         // Countdown overlay during a self-timer delay.
@@ -418,10 +431,38 @@ private fun CameraScreenContent(
                         if (cam == null || capturing) return@ShutterButton
                         capturing = true
 
+                        // Acknowledge the press immediately: a burst takes seconds,
+                        // and without this the button feels dead until it finishes.
+                        val effect = CaptureFeedback.effectFor(
+                            frontCamera = state.capabilities.lensFacing ==
+                                CameraCapabilitiesState.LensFacing.FRONT,
+                            flashAvailable = flash.available,
+                            flashWillFire = flash.captureMode() != FlashState.FlashMode.OFF,
+                            enabled = true,
+                        )
+                        pressCount++
+                        if (effect.haptic) {
+                            haptics.performHapticFeedback(
+                                androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress,
+                            )
+                        }
+                        if (effect.screenFlash) {
+                            // Lit here and cleared inside the capture coroutine
+                            // below: onClick is not a suspend context, so the delay
+                            // has to live somewhere that is.
+                            screenFlashOn = true
+                        }
+
                         // One entry point for both modes: the timer is applied once
                         // here, so neither capture branch can forget it.
                         scope.launch {
                             try {
+                                // The fill light only needs to be up long enough to
+                                // expose the sensor; holding it would blind the user.
+                                if (screenFlashOn) {
+                                    kotlinx.coroutines.delay(CaptureFeedback.SCREEN_FLASH_DURATION_MS)
+                                    screenFlashOn = false
+                                }
                                 if (SelfTimer.shouldDelay(selfTimer)) {
                                     var remaining = selfTimer.seconds
                                     while (remaining > 0) {
@@ -496,6 +537,7 @@ private fun CameraScreenContent(
                     },
                     enabled = controller != null && !cameraMissing && !capturing,
                     progress = if (capturing && mode == CaptureMode.Burst) captureProgress else null,
+                    pressCount = pressCount,
                 )
 
                 CircleIconButton(
