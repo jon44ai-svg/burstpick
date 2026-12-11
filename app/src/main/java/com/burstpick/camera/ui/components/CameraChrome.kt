@@ -15,6 +15,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -150,7 +155,18 @@ fun ShutterButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     progress: Float? = null,
+    /** Incremented by the caller on each accepted press; drives the pulse. */
+    pressCount: Int = 0,
 ) {
+    // The disc dips and recovers on press. Without this a burst of ten frames gave
+    // no visual acknowledgement at all, which reads as a dead button.
+    val press = remember { Animatable(1f) }
+    LaunchedEffect(pressCount) {
+        if (pressCount == 0) return@LaunchedEffect
+        press.snapTo(0.86f)
+        press.animateTo(1f, tween(durationMillis = 120))
+    }
+
     Box(
         modifier = modifier
             .size(74.dp)
@@ -166,6 +182,10 @@ fun ShutterButton(
         Box(
             modifier = Modifier
                 .size(58.dp)
+                .graphicsLayer {
+                    scaleX = press.value
+                    scaleY = press.value
+                }
                 .clip(CircleShape)
                 .background(
                     when {
