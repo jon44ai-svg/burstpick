@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import com.burstpick.camera.camera.BurstCameraController
 import com.burstpick.camera.camera.BurstSession
 import com.burstpick.camera.camera.CaptureFeedback
+import com.burstpick.camera.camera.ExposureControl
 import com.burstpick.camera.camera.CameraCapabilities
 import com.burstpick.camera.camera.CameraCapabilitiesState
 import com.burstpick.camera.camera.FlashState
@@ -138,6 +139,9 @@ private fun CameraScreenContent(
     val horizonRoll = rememberHorizonRoll()
     // Bumped on each accepted press to drive the shutter pulse.
     var pressCount by remember { mutableIntStateOf(0) }
+    // Exposure offset in EV stops; stays across rotation because it is a
+    // deliberate picture decision, not transient UI state.
+    var exposureStops by rememberSaveable { mutableStateOf(0f) }
     // Screen fill light for a front camera with no flash unit.
     var screenFlashOn by remember { mutableStateOf(false) }
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -381,6 +385,22 @@ private fun CameraScreenContent(
                     enabled = !capturing,
                     onClick = { selfTimer = SelfTimer.next(selfTimer) },
                 )
+
+                // Exposure compensation. Shown only where the device reports an
+                // adjustable range, so no slider appears that does nothing.
+                val evRange = remember(controller, state.capabilities.lensFacing) {
+                    controller?.exposureRangeStops() ?: 0f..0f
+                }
+                if (evRange.endInclusive > evRange.start) {
+                    ExposureChip(
+                        stops = exposureStops,
+                        range = evRange,
+                        onChange = {
+                            exposureStops = it
+                            controller?.applyExposureStops(it)
+                        },
+                    )
+                }
             }
 
             Spacer(Modifier.height(8.dp))
@@ -686,6 +706,40 @@ private fun TimerChip(
             text = SelfTimer.label(option),
             style = MaterialTheme.typography.labelSmall,
             color = if (active) BurstColors.Ink else BurstColors.TextSecondary,
+        )
+    }
+}
+
+/**
+ * Exposure chip: shows the current offset and steps through the legal stops.
+ *
+ * Cycling rather than a slider because exposure is adjusted a third of a stop at a
+ * time in practice, and five taps covers the whole range faster than dragging a
+ * small slider over a viewfinder.
+ */
+@Composable
+private fun ExposureChip(
+    stops: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onChange: (Float) -> Unit,
+) {
+    val step = 1f / 3f
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(percent = 50))
+            .background(if (stops != 0f) BurstColors.Accent else BurstColors.SurfaceRaised)
+            .clickable {
+                // Wrap back to the low end once the top is reached, so the control
+                // is never stuck.
+                val next = stops + step
+                onChange(if (next > range.endInclusive + 1e-3f) range.start else next)
+            }
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+    ) {
+        Text(
+            text = "EV ${ExposureControl.label(stops)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (stops != 0f) BurstColors.Ink else BurstColors.TextSecondary,
         )
     }
 }
