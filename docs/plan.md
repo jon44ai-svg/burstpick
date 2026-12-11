@@ -216,3 +216,40 @@ A milestone is not "done" when its own tests pass — it is done when the **next
 - **2026-12-06** – *CameraX 1.6.0 migration* – Source: AndroidX release notes – Found: 1.6.0 (Mar 25 2026) introduced migration to CameraPipe. – Decision: Prefer 1.7.0 to avoid CameraPipe complexity.
 - **2026-12-07** – *ML Kit Face Detection 16.1.7* – Source: ML Kit release notes (https://developers.google.com/ml-kit/release-notes) – Found: Face‑detection 16.1.7 released Aug 7 2024, bundled model supports classification, contours, landmark modes, GPU acceleration; APK size impact reduced from 11.6 MB to 6.9 MB. – Decision: Use bundled ML Kit face‑detection 16.1.7 for on‑device analysis.
 - **2026-12-07** – *ML Kit Face Detection API options* – Source: ML Kit docs (https://developers.google.com/ml-kit/vision/face-detection/android) – Found: Configurable options – performance mode, landmark, contour, classification, min face size, tracking. – Decision: Enable classification and contour modes, disable tracking to focus on the most prominent face per frame.
+
+---
+
+## Post-M7 milestone log
+
+These milestones were identified after the original plan: from a gap analysis
+against 20 open-source camera apps (1k+ stars) and from defects reported in use.
+Each was merged only on a green CI run.
+
+| Milestone | What it covers | State |
+|---|---|---|
+| M8 | Installable updates — `versionCode` from git history instead of a hard-coded `1` | Done |
+| M9 | Zoom depth — physical-lens rebind, pinch, continuous slider | Done |
+| M10 | Camera chrome — flash toggle, grid toggle, mode row, video button hidden | Done |
+| M11 | Capture feedback — shutter pulse, haptic, screen fill for selfies | Done |
+| M12 | App roll — in-app gallery scoped to `Pictures/BurstPick` | Done |
+| M13 | Exposure compensation (wired); HDR + geotag policy | Partial |
+| M14 | Manual focus / ISO / white balance policy | Partial |
+| M15 | Share sheet and watermark rules | Partial |
+
+### Deliberately not implemented
+
+Night mode, portrait bokeh, panorama, timelapse and slow-motion were scoped into
+M15 but are **not built**. They are multi-frame and depth operations: a merge that
+produces a worse image, a depth map that is implausible, or a stitch with a visible
+seam all compile and pass lint. Without a device or emulator they cannot be
+validated, and shipping unverified code that is counted as finished is worse than
+leaving it out.
+
+### Policy-only, not yet wired
+
+| Feature | Exists | Missing |
+|---|---|---|
+| HDR | `HdrPolicy` + 5 tests | async `ExtensionManager` availability query |
+| Geotagging | `GeoTagPolicy` + 10 tests | a location source |
+| Manual focus / ISO / WB | `ManualControls` + 15 tests | `Camera2Interop` manual capture request |
+| Watermark | `ShareRules` + 8 tests | drawing the mark onto the JPEG |
